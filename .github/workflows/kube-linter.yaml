@@ -11,6 +11,10 @@ permissions:
 
 jobs:
   kube-linter:
+    # Keep the check name tied to the profile alone: the default name
+    # would include every matrix value, so toggling fail-on-findings
+    # would rename the check and break required-check configuration.
+    name: kube-linter (${{ matrix.profile }})
     runs-on: ubuntu-latest
     strategy:
       # Every profile reports its own status; one failure does not cancel
