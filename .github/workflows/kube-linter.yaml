@@ -12,29 +12,35 @@ permissions:
 jobs:
   kube-linter:
     runs-on: ubuntu-latest
+    strategy:
+      # Every profile reports its own status; one failure does not cancel
+      # the others.
+      fail-fast: false
+      matrix:
+        profile: [chart]
     permissions:
       contents: read
       security-events: write
     env:
-      # Enforcement phase (RHAI-51210): selected-check findings fail CI.
-      # Set to 'false' to return to report-only while triaging new
-      # findings. Operational errors always fail.
-      KUBE_LINTER_FAIL_ON_FINDINGS: 'true'
+      # Findings fail CI by default. To make one matrix entry advisory,
+      # add `fail-on-findings: false` to it in the matrix list above.
+      KUBE_LINTER_FAIL_ON_FINDINGS: "${{ matrix.fail-on-findings || 'true' }}"
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+      # actions/setup-go v6.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version-file: go.mod
+          go-version: '1.26.5'
       - name: Lint manifests
         id: lint
         env:
           KUBE_LINTER_SARIF_DIR: ${{ runner.temp }}/kube-linter
-        run: make lint-manifests
+        run: make lint-manifests/${{ matrix.profile }}
       - name: Upload kube-linter SARIF
         if: ${{ !cancelled() && steps.lint.outputs.sarif-ready == 'true' }}
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          sarif_file: ${{ runner.temp }}/kube-linter/report.sarif
+          sarif_file: ${{ runner.temp }}/kube-linter

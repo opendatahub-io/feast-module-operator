@@ -122,9 +122,9 @@ lint: ## Run golangci-lint linter.
 lint-fix: ## Run golangci-lint linter and perform fixes.
 	$(GOLANGCI_LINT) run --fix
 
-.PHONY: lint-manifests
-lint-manifests: ## Run kube-linter against the rendered deployment manifests.
-	bash ./hack/lint-manifests.sh
+# Manifest lint profiles (kube-linter): the lint-manifests/<profile>
+# targets and the aggregate lint-manifests target live in the registry.
+include hack/lint-manifests.mk
 
 .PHONY: get-manifests
 get-manifests: ## Download component manifests.
