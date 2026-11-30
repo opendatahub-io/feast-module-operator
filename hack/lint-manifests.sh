@@ -133,23 +133,18 @@ lint_profile() {
 # opendatahub-feast-operator, namespace opendatahub-feast-system). The image
 # reference is resolved at deploy time; the chart's shipped default
 # (quay.io/opendatahub/odh-feast-module-operator:odh-stable) stands in.
+#
+# The vendored operand-operator manifests (config/manifests/feastoperator)
+# are deliberately not linted: they are byte-for-byte vendored from the
+# pinned upstream Feast forks and validated upstream; this repository only
+# enforces fidelity to the pinned source (make get-manifests digest check +
+# the "Verify Bundled Manifests & RBAC" CI job).
 lint_profile chart config/chart/Chart.yaml \
   helm.sh/helm/v4/cmd/helm@v4.3.2 template opendatahub-feast-operator config/chart \
   --namespace opendatahub-feast-system \
   --set-string namespace=opendatahub-feast-system \
   --set-string image.fullRef=quay.io/opendatahub/odh-feast-module-operator:odh-stable \
   --include-crds
-
-# Vendored upstream Feast operator contexts the module operator deploys
-# (module.yaml variants odh/rhoai), rendered with the repository's own
-# Kustomize pin.
-lint_profile overlay-odh config/manifests/feastoperator/overlays/odh/kustomization.yaml \
-  sigs.k8s.io/kustomize/kustomize/v5@v5.8.1 build --enable-helm \
-  config/manifests/feastoperator/overlays/odh
-
-lint_profile overlay-rhoai config/manifests/feastoperator/overlays/rhoai/kustomization.yaml \
-  sigs.k8s.io/kustomize/kustomize/v5@v5.8.1 build --enable-helm \
-  config/manifests/feastoperator/overlays/rhoai
 
 if [ "$profiles" -eq 0 ]; then die "configure at least one lint profile"; fi
 if [ "$incomplete" -eq 0 ] && [ -n "$sarif_dir" ]; then

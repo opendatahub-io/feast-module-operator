@@ -8,18 +8,20 @@
 # proven in RHAI-50740) from the rendered manifests. Every deviation from the
 # baseline is recorded inline below.
 #
-# Profiles (the only manifest contexts the RHAI stack deploys):
-#   * config/chart — the opendatahub-feast-operator Helm chart the ODH operator
-#     applies for the module controller (opendatahub-operator
+# Profiles (the only manifest context this repository owns):
+#   * config/chart — the opendatahub-feast-operator Helm chart the ODH
+#     operator applies for the module controller (opendatahub-operator
 #     manifests-config.yaml sourcePath config/chart), rendered with the
 #     documented `make deploy-helm` invocation.
-#   * config/manifests/feastoperator/overlays/odh and overlays/rhoai — the
-#     vendored upstream Feast operator contexts the module operator deploys
-#     (module.yaml variants odh/rhoai), rendered with the repository's own
-#     Kustomize pin (v5.8.1).
+#
+# The vendored operand-operator manifests under config/manifests/feastoperator
+# are deliberately NOT linted here: they are byte-for-byte vendored from the
+# pinned upstream Feast forks and validated upstream; this repository only
+# enforces fidelity to the pinned source (make get-manifests digest check +
+# the "Verify Bundled Manifests & RBAC" CI job).
 #
 # Validated against kube-linter v0.8.3 (module golang.stackrox.io/kube-linter)
-# and Kustomize v5.8.1 (the repository's own pin).
+# and Helm v4.3.2.
 
 checks:
   # Default checks are not automatically added; only the explicit list below runs.
@@ -30,8 +32,7 @@ checks:
   include:
     # ===========================================================================
     # CONTAINER SECURITY - Privilege & Isolation
-    # (clean on every rendered profile — module controller and vendored
-    # operand operator alike)
+    # (clean on the rendered chart profile)
     # ===========================================================================
     - "privileged-container"              # No privileged mode (bypasses all security)
     - "privilege-escalation-container"    # Prevent allowPrivilegeEscalation=true
@@ -42,9 +43,6 @@ checks:
     - "docker-sock"                       # No docker.sock mount (container escape)
     - "sensitive-host-mounts"             # No mounting /, /etc, /sys, /proc, etc.
     - "writable-host-mount"               # Host mounts must be readOnly
-    # Fires on the odh variant of the vendored operand operator manager —
-    # excluded below with the vendoring rationale (the rhoai variant's
-    # upstream patch sets readOnlyRootFilesystem).
     - "no-read-only-root-fs"              # Enforce readOnlyRootFilesystem
     - "drop-net-raw-capability"           # Drop NET_RAW (packet crafting)
     - "unsafe-proc-mount"                 # Prevent procMount=Unmasked
@@ -54,7 +52,7 @@ checks:
     # RBAC & ACCESS CONTROL
     # Risk signals for operator RBAC; the two expected grants are excluded
     # below with evidence. `wildcard-in-rules` and
-    # `cluster-admin-role-binding` are clean on every rendered profile.
+    # `cluster-admin-role-binding` are clean on the rendered chart profile.
     # ===========================================================================
     - "cluster-admin-role-binding"        # CIS 5.1.1: Restrict cluster-admin
     - "access-to-secrets"                 # CIS 5.1.2: Limit secret access
@@ -66,26 +64,23 @@ checks:
 
     # ===========================================================================
     # SECRET MANAGEMENT
-    # (clean on every rendered profile)
+    # (clean on the rendered chart profile)
     # ===========================================================================
     - "env-var-secret"                    # No secrets in env vars (use secretKeyRef)
     - "read-secret-from-env-var"          # CIS 5.4.1: Prefer mounted secrets
 
     # ===========================================================================
     # SERVICE ACCOUNT SECURITY
-    # (clean on every rendered profile)
+    # (clean on the rendered chart profile)
     # ===========================================================================
     - "default-service-account"           # Don't use default SA (create dedicated)
     - "non-existent-service-account"      # Validate SA exists
 
     # ===========================================================================
     # NETWORK SECURITY
-    # The module controller's pods are isolated by the chart's NetworkPolicies
-    # (allow-egress, allow-metrics-traffic). `non-isolated-pod` fires on the
-    # vendored operand operator — the same vendored-manifest class as the
-    # exclusions below, but deliberately kept armed so the gap stays visible
-    # in CI until the upstream Feast operator ships a NetworkPolicy and the
-    # vendoring SHA is bumped.
+    # (clean on the rendered chart profile — the module controller's pods are
+    # isolated by the chart's NetworkPolicies: allow-egress,
+    # allow-metrics-traffic)
     # ===========================================================================
     - "privileged-ports"                  # No ports < 1024 (require root)
     - "ssh-port"                          # Flag SSH exposure (port 22)
@@ -99,34 +94,31 @@ checks:
     - "no-readiness-probe"                # Require readiness probes
     # Probe ports must be declared by the container (container.ports). The API
     # accepts probes targeting undeclared ports — runtime-works-today,
-    # nothing-cross-checks-it. Fires on the vendored operand operator's
-    # manager container (kubebuilder scaffold declares no containerPort for
-    # the health probe port 8081) — excluded below with the vendoring
-    # rationale.
+    # nothing-cross-checks-it. Clean on the rendered chart profile (the
+    # manager container declares the health port 8081).
     - "liveness-port"                     # Liveness probe port must be container-declared
     - "readiness-port"                    # Readiness probe port must be container-declared
     # ServiceMonitor selectors must resolve to a Service in the lint corpus.
-    # Clean on the rhoai render (the only profile with a ServiceMonitor).
+    # Clean on the rendered chart profile (the chart ships no ServiceMonitor).
     - "dangling-servicemonitor"           # ServiceMonitor must resolve to a Service
     - "unset-cpu-requirements"            # Require CPU requests/limits
     - "unset-memory-requirements"         # Require memory requests/limits
 
     # ===========================================================================
     # NAMESPACE ISOLATION
-    # (clean on every rendered profile)
+    # (clean on the rendered chart profile)
     # ===========================================================================
     - "use-namespace"                     # CIS 5.7.1, 5.7.4: Don't use default namespace
 
     # ===========================================================================
     # CONFIGURATION HYGIENE
-    # (clean on every rendered profile)
+    # (clean on the rendered chart profile)
     # ===========================================================================
     - "duplicate-env-var"                 # No duplicate env var names (last wins)
 
     # ===========================================================================
     # IMAGE SECURITY
-    # (clean on every rendered profile; the chart records an immutable tag and
-    # the overlays set images via RELATED_IMAGE replacements)
+    # (clean on the rendered chart profile; the chart records an immutable tag)
     # ===========================================================================
     - "latest-tag"                        # No 'latest' tag (use immutable tags)
 
@@ -152,38 +144,11 @@ checks:
     # -------------------------------------------------------------------------
     - "access-to-secrets"
     - "access-to-create-pods"
-    # -------------------------------------------------------------------------
-    # ADAPTATION RECORD — vendored operand-operator manifests, excluded with
-    # evidence.
-    #
-    # The operand operator manifests under config/manifests/feastoperator are
-    # byte-for-byte vendored from the pinned upstream Feast forks
-    # (opendatahub-io/feast@ef760a4d for odh, red-hat-data-services/feast@
-    # 9319c6fc for rhoai — see hack/scripts/get-manifests.sh). `make
-    # get-manifests` replaces the whole tree and the CI "Verify Bundled
-    # Manifests & RBAC" job fails on any local divergence, so the findings
-    # below cannot be fixed in this repository: they require an upstream fix
-    # followed by a vendoring SHA bump.
-    #
-    #   * `liveness-port` / `readiness-port` — the upstream kubebuilder
-    #     scaffold declares no containerPort for the health probe port (8081)
-    #     the probes target.
-    #   * `no-read-only-root-fs` — the odh variant's manager container runs
-    #     without readOnlyRootFilesystem (the rhoai variant's upstream patch
-    #     sets it).
-    #
-    # Re-arm: delete the three lines below once the vendored manifests carry
-    # the fixes (the include entries stay above). `non-isolated-pod` is the
-    # same vendored class but stays armed deliberately — see its comment.
-    # -------------------------------------------------------------------------
-    - "liveness-port"
-    - "readiness-port"
-    - "no-read-only-root-fs"
 
 customChecks:
   # Flags ClusterRoleBindings whose subjects include system:* groups
   # (e.g. system:authenticated, system:unauthenticated). Inherited from the
-  # attributed baseline; clean on every rendered profile of this repository.
+  # attributed baseline; clean on the rendered chart profile of this repository.
   - name: "no-system-group-binding"
     description: "Ensure ClusterRoleBindings do not target system groups"
     remediation: "Remove references to system groups (e.g., system:authenticated, system:unauthenticated) from ClusterRoleBinding subjects"
@@ -201,8 +166,8 @@ customChecks:
   # lives in API-server validation code, which rejects such a subject on
   # apply. A RoleBinding subject without a namespace is VALID (it defaults to
   # the binding's own namespace), so RoleBindings are out of scope. Clean on
-  # every rendered profile of this repository (the overlays' namespace
-  # transformer completes every subject).
+  # the rendered chart profile (the chart templates complete every subject's
+  # namespace).
   # CEL notes (cel-expression template, v0.8.3): the expression MUST return
   # a string — empty means clean, non-empty is the finding message; the env
   # types `object` as map(string, any), so comprehensions over object fields
@@ -223,7 +188,7 @@ customChecks:
   # an identity no manifest in the lint corpus creates. Such a binding renders
   # and schema-validates cleanly but grants nothing once applied. The
   # skip-guard (no ServiceAccounts in the corpus at all → silent) keeps
-  # platform-managed fragments lintable. Clean on every rendered profile.
+  # platform-managed fragments lintable. Clean on the rendered chart profile.
   # CEL notes: besides the string-return and dyn() rules above, every map
   # access on a possibly-absent key MUST be guarded by has() — a missing-key
   # access is a CEL runtime error, and per the template's semantics an
