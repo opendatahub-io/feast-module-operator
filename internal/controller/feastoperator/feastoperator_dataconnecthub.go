@@ -38,14 +38,12 @@ import (
 	odherrors "github.com/opendatahub-io/odh-platform-utilities/framework/controller/actions/errors"
 	"github.com/opendatahub-io/odh-platform-utilities/framework/controller/actions/render/kustomize"
 	"github.com/opendatahub-io/odh-platform-utilities/framework/controller/conditions"
-	"github.com/opendatahub-io/opendatahub-operator/v2/api/common"
 	"github.com/opendatahub-io/opendatahub-operator/v2/pkg/cluster"
 	odhtypes "github.com/opendatahub-io/opendatahub-operator/v2/pkg/controller/types"
 	"github.com/opendatahub-io/opendatahub-operator/v2/pkg/metadata/labels"
 )
 
 const (
-	dchServiceName    = "default-dataconnectservice"
 	dchConfigName     = "opendatahub-dataconnecthub-config"
 	dchDeploymentName = "dc-controller-manager"
 	dchCapabilityKey  = "data.opendatahub.io/capability"
@@ -68,30 +66,11 @@ var dchImageNames = []string{
 	"RELATED_IMAGE_ODH_KUBE_RBAC_PROXY_IMAGE",
 }
 
-func newDCHService(namespace string) *unstructured.Unstructured {
-	obj := &unstructured.Unstructured{}
-	obj.SetGroupVersionKind(dchServiceGVK)
-	obj.SetName(dchServiceName)
-	obj.SetNamespace(namespace)
-	return obj
-}
-
 func (m *Module) dchReader(rr *odhtypes.ReconciliationRequest) client.Reader {
 	if m.reader != nil {
 		return m.reader
 	}
 	return rr.Client
-}
-
-func (m *Module) getDCHService(ctx context.Context, rr *odhtypes.ReconciliationRequest) (*unstructured.Unstructured, error) {
-	obj := newDCHService(m.dchNamespace(rr.Instance.(*componentApi.FeastOperator)))
-	if err := m.dchReader(rr).Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
-		if k8serr.IsNotFound(err) || meta.IsNoMatchError(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("reading DataConnectService: %w", err)
-	}
-	return obj, nil
 }
 
 func (m *Module) dchNamespace(owner *componentApi.FeastOperator) string {
@@ -150,9 +129,9 @@ func markDCH(rr *odhtypes.ReconciliationRequest, status metav1.ConditionStatus, 
 	}
 }
 
-// prepareDataConnectHub is before rendering/deployment/GC. Disabling DCH pauses
-// this pipeline until its application finalizer completes, keeping dc-controller
-// and its RBAC alive. The shared Feast operator installation is unchanged.
+// prepareDataConnectHub is before rendering/deployment/GC. The module installs
+// the controller, not an application. On removal, keep dc-controller and its
+// RBAC alive until existing applications finish finalizing.
 func (m *Module) prepareDataConnectHub(ctx context.Context, rr *odhtypes.ReconciliationRequest) error {
 	owner := rr.Instance.(*componentApi.FeastOperator)
 	if !owner.Spec.DataConnectHubEnabled() {
@@ -171,30 +150,7 @@ func (m *Module) prepareDataConnectHub(ctx context.Context, rr *odhtypes.Reconci
 		return nil
 	}
 	namespace := m.dchNamespace(owner)
-	var installations unstructured.UnstructuredList
-	installations.SetGroupVersionKind(dchServiceGVK.GroupVersion().WithKind("DataConnectServiceList"))
-	if err := m.dchReader(rr).List(ctx, &installations); err != nil && !meta.IsNoMatchError(err) && !k8serr.IsNotFound(err) {
-		return fmt.Errorf("checking existing DCH installations: %w", err)
-	}
-	for i := range installations.Items {
-		installed := &installations.Items[i]
-		if installed.GetNamespace() != namespace {
-			return fmt.Errorf("DCH already exists in namespace %s; set Removed and migrate it before installing into %s", installed.GetNamespace(), namespace)
-		}
-	}
 	markDCH(rr, metav1.ConditionFalse, "Reconciling", "Reconciling Data Connect Hub")
-	service, err := m.getDCHService(ctx, rr)
-	if err != nil {
-		return err
-	}
-	if service != nil {
-		if !ownedByDataModule(service, owner) {
-			return fmt.Errorf("DCH ownership conflict: DataConnectService %s/%s is not controlled by this FeastOperator", service.GetNamespace(), service.GetName())
-		}
-		if !service.GetDeletionTimestamp().IsZero() {
-			return odherrors.NewStopError("waiting for the previous DataConnectService deletion").WithRequeueAfter(dchRetryInterval)
-		}
-	}
 	version, err := m.getPlatformVersion(ctx, rr.Client)
 	if k8serr.IsNotFound(err) || err == nil && version == "" {
 		return odherrors.NewStopError("waiting for odh-data-config platformVersion").WithRequeueAfter(dchRetryInterval)
@@ -202,12 +158,21 @@ func (m *Module) prepareDataConnectHub(ctx context.Context, rr *odhtypes.Reconci
 	if err != nil {
 		return err
 	}
+	data := map[string]string{
+		PlatformVersionKey: version, "distribution.name": m.cfg.PlatformType, "distribution.version": version,
+		"gateway.routeNamespace": m.cfg.ApplicationsNamespace,
+	}
+	capability := owner.Spec.Capabilities.DataConnectHub
+	if capability.Gateway != nil {
+		data["gateway.name"] = capability.Gateway.Name
+		data["gateway.namespace"] = capability.Gateway.Namespace
+	}
+	if len(capability.TokenReviewAudiences) > 0 {
+		data["auth.tokenReviewAudiences"] = strings.Join(capability.TokenReviewAudiences, ",")
+	}
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: dchConfigName, Namespace: namespace},
-		Data: map[string]string{
-			PlatformVersionKey: version, "distribution.name": m.cfg.PlatformType, "distribution.version": version,
-			"gateway.routeNamespace": m.cfg.ApplicationsNamespace,
-		},
+		Data:       data,
 	}
 	if err := m.ensureDCHNamespace(ctx, rr, namespace); err != nil {
 		return err
@@ -218,30 +183,7 @@ func (m *Module) prepareDataConnectHub(ctx context.Context, rr *odhtypes.Reconci
 	if err := controllerutil.SetControllerReference(owner, cm, rr.Client.Scheme()); err != nil {
 		return err
 	}
-	if err := rr.AddResources(cm); err != nil {
-		return err
-	}
-
-	service = newDCHService(namespace)
-	spec := map[string]any{}
-	capability := owner.Spec.Capabilities.DataConnectHub
-	if capability.Gateway != nil {
-		spec["gateway"] = map[string]any{"name": capability.Gateway.Name, "namespace": capability.Gateway.Namespace, "routeNamespace": m.cfg.ApplicationsNamespace}
-	}
-	if capability.TokenReviewAudiences != nil {
-		audiences := make([]any, len(capability.TokenReviewAudiences))
-		for i, audience := range capability.TokenReviewAudiences {
-			audiences[i] = audience
-		}
-		spec["tokenReviewAudiences"] = audiences
-	}
-	service.Object["spec"] = spec
-	if err := controllerutil.SetControllerReference(owner, service, rr.Client.Scheme()); err != nil {
-		return err
-	}
-	// SSA owns only gateway and audiences. Application sizing/trace/connector
-	// overrides are deliberately absent and remain owned by their field manager.
-	return rr.AddResources(service)
+	return rr.AddResources(cm)
 }
 
 // renderDataConnectHub renders the controller bundle separately so labels,
@@ -354,8 +296,9 @@ func injectDCHImages(obj *unstructured.Unstructured, images map[string]string) e
 	return fmt.Errorf("DCH controller Deployment does not contain manager container")
 }
 
-// deleteDCHService never adopts/deletes an unrelated standalone application.
-// A true result means the caller must keep dc-controller and its RBAC running.
+// deleteDCHService deletes only applications owned by an earlier version of
+// this module. A user-owned application must be removed by its owner before
+// dc-controller and its RBAC can be torn down: its finalizer needs the controller.
 func (m *Module) deleteDCHService(ctx context.Context, rr *odhtypes.ReconciliationRequest) (bool, error) {
 	var services unstructured.UnstructuredList
 	services.SetGroupVersionKind(dchServiceGVK.GroupVersion().WithKind("DataConnectServiceList"))
@@ -366,9 +309,13 @@ func (m *Module) deleteDCHService(ctx context.Context, rr *odhtypes.Reconciliati
 		return false, fmt.Errorf("listing DCH applications for cleanup: %w", err)
 	}
 	pending := false
+	var userApplication *unstructured.Unstructured
 	for i := range services.Items {
 		service := &services.Items[i]
 		if !ownedByDataModule(service, rr.Instance.(*componentApi.FeastOperator)) {
+			if userApplication == nil {
+				userApplication = service
+			}
 			continue
 		}
 		pending = true
@@ -378,6 +325,9 @@ func (m *Module) deleteDCHService(ctx context.Context, rr *odhtypes.Reconciliati
 				return false, fmt.Errorf("deleting DCH application: %w", err)
 			}
 		}
+	}
+	if userApplication != nil {
+		return true, fmt.Errorf("DataConnectService %s/%s is user-owned; delete it and wait for its finalizer before removing the DCH controller", userApplication.GetNamespace(), userApplication.GetName())
 	}
 	return pending, nil
 }
@@ -399,20 +349,6 @@ func (m *Module) deleteDCHConfig(ctx context.Context, rr *odhtypes.Reconciliatio
 	return nil
 }
 
-func dchCondition(obj *unstructured.Unstructured, conditionType string) (string, string, string) {
-	items, _, _ := unstructured.NestedSlice(obj.Object, "status", "conditions")
-	for _, item := range items {
-		condition, ok := item.(map[string]any)
-		if ok && condition["type"] == conditionType {
-			status, _ := condition["status"].(string)
-			reason, _ := condition["reason"].(string)
-			message, _ := condition["message"].(string)
-			return status, reason, message
-		}
-	}
-	return "", "ConditionUnavailable", "Waiting for DataConnectService status"
-}
-
 func deploymentRolloutCurrent(deployment *appsv1.Deployment) bool {
 	desired := int32(1)
 	if deployment.Spec.Replicas != nil {
@@ -426,11 +362,13 @@ func deploymentRolloutCurrent(deployment *appsv1.Deployment) bool {
 func (m *Module) reportDataConnectHubStatus(ctx context.Context, rr *odhtypes.ReconciliationRequest) error {
 	owner := rr.Instance.(*componentApi.FeastOperator)
 	if rr.Conditions != nil {
+		// Clear degradation previously propagated from an application status by
+		// older module versions. Application failures no longer degrade the module.
 		rr.Conditions.MarkFalse(fwapi.ConditionTypeDegraded,
 			conditions.WithReason("Reconciling"), conditions.WithObservedGeneration(owner.Generation))
 	}
-	// releases.NewAction refreshes module metadata first; remove any child entries
-	// before appending the current snapshot so disable/re-enable cannot leak releases.
+	// Application health belongs on DataConnectService, not on the Data module.
+	// Remove the previous application snapshot before publishing current releases.
 	releases := owner.Status.Releases[:0]
 	for _, release := range owner.Status.Releases {
 		if !strings.HasPrefix(release.Name, dchReleasePrefix) {
@@ -441,34 +379,6 @@ func (m *Module) reportDataConnectHubStatus(ctx context.Context, rr *odhtypes.Re
 	if !owner.Spec.DataConnectHubEnabled() {
 		markDCH(rr, metav1.ConditionTrue, "Removed", "Data Connect Hub capability is disabled")
 		return nil
-	}
-	service, err := m.getDCHService(ctx, rr)
-	if err != nil {
-		return err
-	}
-	if service == nil || !ownedByDataModule(service, owner) || !service.GetDeletionTimestamp().IsZero() {
-		markDCH(rr, metav1.ConditionFalse, "WaitingForDataConnectService", "Waiting for the managed DataConnectService")
-		return nil
-	}
-	observed, _, _ := unstructured.NestedInt64(service.Object, "status", "observedGeneration")
-	if observed < service.GetGeneration() {
-		markDCH(rr, metav1.ConditionFalse, "StaleStatus", "DataConnectService has not observed its desired generation")
-		return nil
-	}
-	if degraded, reason, message := dchCondition(service, "Degraded"); degraded == string(metav1.ConditionTrue) && rr.Conditions != nil {
-		rr.Conditions.MarkTrue(fwapi.ConditionTypeDegraded,
-			conditions.WithReason(reason), conditions.WithMessage(message), conditions.WithObservedGeneration(owner.Generation))
-	}
-	for _, name := range []string{"Ready", "ProvisioningSucceeded", "Degraded"} {
-		status, reason, message := dchCondition(service, name)
-		expected := string(metav1.ConditionTrue)
-		if name == "Degraded" {
-			expected = string(metav1.ConditionFalse)
-		}
-		if status != expected {
-			markDCH(rr, metav1.ConditionFalse, reason, message)
-			return nil
-		}
 	}
 	deployment := &appsv1.Deployment{}
 	if err := m.dchReader(rr).Get(ctx, client.ObjectKey{Name: dchDeploymentName, Namespace: m.cfg.ApplicationsNamespace}, deployment); err != nil {
@@ -482,34 +392,6 @@ func (m *Module) reportDataConnectHubStatus(ctx context.Context, rr *odhtypes.Re
 		markDCH(rr, metav1.ConditionFalse, "ControllerUnavailable", "Waiting for the current dc-controller rollout")
 		return nil
 	}
-	version, err := m.getPlatformVersion(ctx, rr.Client)
-	if err != nil {
-		return err
-	}
-	childReleases, _, _ := unstructured.NestedSlice(service.Object, "status", "releases")
-	acknowledged := false
-	for _, item := range childReleases {
-		release, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		name, _ := release["name"].(string)
-		childVersion, _ := release["version"].(string)
-		if name == platformReleaseName {
-			acknowledged = version != "" && childVersion == version
-			continue
-		}
-		if name != "" {
-			repoURL, _ := release["repoUrl"].(string)
-			owner.Status.Releases = append(owner.Status.Releases, common.ComponentRelease{
-				Name: dchReleasePrefix + name, Version: childVersion, RepoURL: repoURL,
-			})
-		}
-	}
-	if !acknowledged {
-		markDCH(rr, metav1.ConditionFalse, "UpgradePending", "Waiting for DataConnectService to acknowledge the platform version")
-		return nil
-	}
-	markDCH(rr, metav1.ConditionTrue, "Ready", "Data Connect Hub is ready")
+	markDCH(rr, metav1.ConditionTrue, "Ready", "Data Connect Hub controller is ready")
 	return nil
 }

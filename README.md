@@ -18,8 +18,8 @@ The ODH Operator:
 
 ### Data Connect Hub capability
 
-The same Data module can also install `dc-controller` and create its namespaced
-`DataConnectService` application CR. DCH is a sibling capability of Feature Store
+The same Data module can also install `dc-controller` and its CRDs, but does not
+create a `DataConnectService` application CR. DCH is a sibling capability of Feature Store
 and Data Registry; it does not introduce another Platform module or module CR.
 
 ```yaml
@@ -44,9 +44,25 @@ above are illustrative. Omitting `dataConnectHub` leaves DCH disabled, including
 for legacy module CRs. Existing unconditional Feast operator installation remains
 unchanged when DCH is the only managed capability.
 
+After enabling the capability, create a `DataConnectService` in the configured
+infrastructure namespace when an application is needed. For example:
+
+```yaml
+apiVersion: dataconnecthub.opendatahub.io/v1alpha1
+kind: DataConnectService
+metadata:
+  name: my-dataconnectservice
+  namespace: odh-dch-infra
+spec: {}
+```
+
+On RHOAI use `redhat-dch-infra` instead, or the configured namespace override.
+The application CR and its spec are user-owned; the module never adopts or edits it.
+
 An administrator must provision PostgreSQL and `dch-database-config` (containing
 `secret-config.toml`) in the DCH infrastructure namespace. This module does not create
-the database or its credentials. Missing prerequisites keep DCH not ready.
+the database or its credentials. Missing prerequisites keep the application
+`DataConnectService` not ready, but do not block Data module or DSC readiness.
 
 The default infrastructure namespace is `odh-dch-infra` on ODH and
 `redhat-dch-infra` on RHOAI. `namespace` overrides it. The DCH CR,
@@ -54,22 +70,29 @@ application ConfigMap, REST and Flight use this namespace; dc-controller stays i
 the platform applications namespace. Its HTTPRoute also stays there, authorized
 by per-Service ReferenceGrants in the infrastructure namespace.
 
-Existing installations are not silently moved. Disable DCH and migrate its
-database/credentials before changing namespaces. Removal finds managed legacy
-CRs even in the old namespace. Infrastructure namespaces and their user-owned
-data are retained on removal.
+Existing installations are not silently moved. Migrate their database/credentials
+and application CR explicitly when changing namespaces. Removal finds and deletes
+module-owned legacy CRs even in the old namespace; user-owned CRs are never
+deleted. Infrastructure namespaces and their user-owned data are retained.
 
 The module forwards `platformVersion` from `odh-data-config` into the owned
 `opendatahub-dataconnecthub-config` application adapter. Gateway and audience
-settings are projected into `DataConnectService.spec`; application sizing,
-tracing, and connector overrides are not managed by the module. Existing unowned
-applications, ConfigMaps, and controller resources cause an ownership conflict
-rather than being silently adopted.
+defaults are projected into this ConfigMap, which the DCH controller reads for
+applications in that namespace. Explicit application spec values take precedence.
+Application sizing, tracing, and connector overrides remain entirely user-owned.
+Existing unowned ConfigMaps and controller resources cause an ownership conflict
+rather than being silently adopted; user-owned application CRs are allowed.
 
-On DCH removal, the application is deleted first and its finalizers must complete
-before the controller/RBAC can be removed. Application CRDs and the shared
-namespace are retained. DCH readiness and its platform-version acknowledgment
-contribute to the single `FeastOperator` module status.
+On DCH removal, legacy module-owned applications are deleted first and their
+finalizers must complete before the controller/RBAC can be removed. A user-owned
+application must be deleted by its owner and finish finalizing before controller
+removal can proceed; otherwise the module reports an actionable error instead of
+orphaning its finalizer. Application CRDs and the shared namespace are retained.
+`FeastOperator` and DSC readiness reflect the DCH
+controller rollout, not application or database readiness. Check the
+`DataConnectService` status for application health; the module acknowledges a
+platform upgrade after its controllers roll out without waiting for the
+application to become Ready.
 
 `make get-manifests` fetches both controller bundles at pinned revisions. Set
 `DCH_SOURCE_DIR` to a local DCH checkout to test local controller manifests.

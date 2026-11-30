@@ -59,9 +59,8 @@ func (m *Module) reconcilePlatformVersion(ctx context.Context, rr *odhtypes.Reco
 		return fmt.Errorf("instance is not a FeastOperator")
 	}
 	if obj.Spec.DataConnectHubEnabled() {
-		// DCH can still be installing/upgrading after manifests are applied.
-		// Keep the old module acknowledgment until both the child handshake
-		// and all module operator deployments have completed their rollouts.
+		// Acknowledge the platform version once both module controllers have
+		// rolled out. Application readiness and its database are user concerns.
 		if rr.Conditions == nil {
 			return nil
 		}
