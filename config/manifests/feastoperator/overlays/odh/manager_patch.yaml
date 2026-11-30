@@ -1,0 +1,19 @@
+# Mirror of the rhoai overlay's manager hardening: the vendored manager
+# container runs with a read-only root filesystem, and declares the health
+# probe port (8081) that the kubebuilder scaffold omits.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: controller-manager
+  namespace: system
+spec:
+  template:
+    spec:
+      containers:
+      - name: manager
+        securityContext:
+          readOnlyRootFilesystem: true
+        ports:
+        - containerPort: 8081
+          name: health
+          protocol: TCP

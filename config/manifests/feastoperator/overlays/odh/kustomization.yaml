@@ -12,6 +12,10 @@ resources:
 patches:
   # patch to remove default `system` namespace in ../../manager/manager.yaml
   - path: delete-namespace.yaml
+  - path: manager_patch.yaml
+    target:
+      kind: Deployment
+      name: controller-manager
 
 configMapGenerator:
   - name:  feast-operator-parameters
