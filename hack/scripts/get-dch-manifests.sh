@@ -12,7 +12,7 @@ case "${ODH_PLATFORM_TYPE:-odh}" in
         ;;
     rhoai | managed-rhoai)
         REPO="https://github.com/red-hat-data-services/data-connect-hub"
-        REVISION="bf34a3bd019e9b42cdd622bb38c1b18bc2550688"
+        REVISION="ce24a3e62fb8f7e06eb168720dbea17967c95073"
         ;;
     *)
         echo "Unsupported ODH_PLATFORM_TYPE: ${ODH_PLATFORM_TYPE}" >&2
