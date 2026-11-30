@@ -14,17 +14,19 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       # Every profile reports its own status; one failure does not cancel
-      # the others.
+      # the others. Each entry sets fail-on-findings explicitly; an
+      # advisory profile sets it to false, and its findings then warn
+      # instead of failing the job (operational errors still fail).
       fail-fast: false
       matrix:
-        profile: [chart]
+        include:
+          - profile: chart
+            fail-on-findings: true
     permissions:
       contents: read
       security-events: write
     env:
-      # Findings fail CI by default. To make one matrix entry advisory,
-      # add `fail-on-findings: false` to it in the matrix list above.
-      KUBE_LINTER_FAIL_ON_FINDINGS: "${{ matrix.fail-on-findings || 'true' }}"
+      KUBE_LINTER_FAIL_ON_FINDINGS: "${{ matrix.fail-on-findings }}"
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

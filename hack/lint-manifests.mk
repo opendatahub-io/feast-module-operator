@@ -14,7 +14,7 @@
 #
 #     # Vendored manifests; fixes are upstream (tracked in ISSUE-1).
 #     # Re-arm: delete the override line.
-#     # lint-manifests/vendored-rhai: KUBE_LINTER_FAIL_ON_FINDINGS = false
+#     # lint-manifests/vendored-rhai: export KUBE_LINTER_FAIL_ON_FINDINGS = false
 
 LINT_PROFILES := chart
 
