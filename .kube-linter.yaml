@@ -42,6 +42,9 @@ checks:
     - "docker-sock"                       # No docker.sock mount (container escape)
     - "sensitive-host-mounts"             # No mounting /, /etc, /sys, /proc, etc.
     - "writable-host-mount"               # Host mounts must be readOnly
+    # Fires on the odh variant of the vendored operand operator manager —
+    # excluded below with the vendoring rationale (the rhoai variant's
+    # upstream patch sets readOnlyRootFilesystem).
     - "no-read-only-root-fs"              # Enforce readOnlyRootFilesystem
     - "drop-net-raw-capability"           # Drop NET_RAW (packet crafting)
     - "unsafe-proc-mount"                 # Prevent procMount=Unmasked
@@ -78,10 +81,11 @@ checks:
     # ===========================================================================
     # NETWORK SECURITY
     # The module controller's pods are isolated by the chart's NetworkPolicies
-    # (allow-egress, allow-metrics-traffic). `non-isolated-pod` still fires on
-    # the vendored operand operator: the upstream Feast operator manifests ship
-    # no NetworkPolicy of their own — a known gap tracked as developer
-    # follow-up; the check stays armed so the gap stays visible.
+    # (allow-egress, allow-metrics-traffic). `non-isolated-pod` fires on the
+    # vendored operand operator — the same vendored-manifest class as the
+    # exclusions below, but deliberately kept armed so the gap stays visible
+    # in CI until the upstream Feast operator ships a NetworkPolicy and the
+    # vendoring SHA is bumped.
     # ===========================================================================
     - "privileged-ports"                  # No ports < 1024 (require root)
     - "ssh-port"                          # Flag SSH exposure (port 22)
@@ -95,9 +99,10 @@ checks:
     - "no-readiness-probe"                # Require readiness probes
     # Probe ports must be declared by the container (container.ports). The API
     # accepts probes targeting undeclared ports — runtime-works-today,
-    # nothing-cross-checks-it. The vendored kubebuilder scaffold declared no
-    # containerPort for the health probe (8081); both overlays now patch the
-    # manager container to declare it (clean on every rendered profile).
+    # nothing-cross-checks-it. Fires on the vendored operand operator's
+    # manager container (kubebuilder scaffold declares no containerPort for
+    # the health probe port 8081) — excluded below with the vendoring
+    # rationale.
     - "liveness-port"                     # Liveness probe port must be container-declared
     - "readiness-port"                    # Readiness probe port must be container-declared
     # ServiceMonitor selectors must resolve to a Service in the lint corpus.
@@ -147,6 +152,33 @@ checks:
     # -------------------------------------------------------------------------
     - "access-to-secrets"
     - "access-to-create-pods"
+    # -------------------------------------------------------------------------
+    # ADAPTATION RECORD — vendored operand-operator manifests, excluded with
+    # evidence.
+    #
+    # The operand operator manifests under config/manifests/feastoperator are
+    # byte-for-byte vendored from the pinned upstream Feast forks
+    # (opendatahub-io/feast@ef760a4d for odh, red-hat-data-services/feast@
+    # 9319c6fc for rhoai — see hack/scripts/get-manifests.sh). `make
+    # get-manifests` replaces the whole tree and the CI "Verify Bundled
+    # Manifests & RBAC" job fails on any local divergence, so the findings
+    # below cannot be fixed in this repository: they require an upstream fix
+    # followed by a vendoring SHA bump.
+    #
+    #   * `liveness-port` / `readiness-port` — the upstream kubebuilder
+    #     scaffold declares no containerPort for the health probe port (8081)
+    #     the probes target.
+    #   * `no-read-only-root-fs` — the odh variant's manager container runs
+    #     without readOnlyRootFilesystem (the rhoai variant's upstream patch
+    #     sets it).
+    #
+    # Re-arm: delete the three lines below once the vendored manifests carry
+    # the fixes (the include entries stay above). `non-isolated-pod` is the
+    # same vendored class but stays armed deliberately — see its comment.
+    # -------------------------------------------------------------------------
+    - "liveness-port"
+    - "readiness-port"
+    - "no-read-only-root-fs"
 
 customChecks:
   # Flags ClusterRoleBindings whose subjects include system:* groups

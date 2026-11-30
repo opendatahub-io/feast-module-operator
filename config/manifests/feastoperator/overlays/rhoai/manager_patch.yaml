@@ -15,10 +15,6 @@ spec:
           - --metrics-cert-path=/etc/metrics-certs
         securityContext:
           readOnlyRootFilesystem: true
-        ports:
-        - containerPort: 8081
-          name: health
-          protocol: TCP
         volumeMounts:
           - name: metrics-cert
             mountPath: /etc/metrics-certs
