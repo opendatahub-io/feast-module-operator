@@ -26,6 +26,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	k8serr "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -48,6 +49,14 @@ const (
 	dchTestNamespace = "applications"
 	dchTestVersion   = "3.7.0"
 )
+
+func newDCHService(namespace string) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(dchServiceGVK)
+	obj.SetName("default-dataconnectservice")
+	obj.SetNamespace(namespace)
+	return obj
+}
 
 func newDCHTestRequest(t *testing.T, enabled bool) (*Module, *odhtypes.ReconciliationRequest) {
 	t.Helper()
@@ -98,46 +107,50 @@ func TestDCHDisabledWithoutInstalledAPI(t *testing.T) {
 	require.Equal(t, metav1.ConditionTrue, rr.Conditions.GetCondition(dchReadyCondition).Status)
 }
 
-func TestDCHApplicationProjection(t *testing.T) {
+func TestDCHConfigurationWithoutApplicationCreation(t *testing.T) {
 	m, rr := newDCHTestRequest(t, true)
 	capability := rr.Instance.(*componentApi.FeastOperator).Spec.Capabilities.DataConnectHub
 	capability.Gateway = &componentApi.DataConnectHubGatewaySpec{Name: "platform-gateway", Namespace: "ingress"}
 	capability.TokenReviewAudiences = []string{"https://issuer.example"}
 	require.NoError(t, m.prepareDataConnectHub(context.Background(), rr))
-	require.Len(t, rr.Resources, 2)
+	require.Len(t, rr.Resources, 1)
 	cm := rr.Resources[0]
+	require.Equal(t, "ConfigMap", cm.GetKind())
 	require.Equal(t, dchNamespaceODH, cm.GetNamespace())
-	version, _, err := unstructured.NestedString(cm.Object, "data", PlatformVersionKey)
+	data, _, err := unstructured.NestedStringMap(cm.Object, "data")
 	require.NoError(t, err)
-	require.Equal(t, dchTestVersion, version)
-	service := rr.Resources[1]
-	require.Equal(t, dchNamespaceODH, service.GetNamespace())
-	require.Equal(t, dchServiceGVK, service.GroupVersionKind())
-	require.True(t, ownedByDataModule(&service, rr.Instance.(*componentApi.FeastOperator)))
-	spec, _, err := unstructured.NestedMap(service.Object, "spec")
-	require.NoError(t, err)
-	require.Equal(t, map[string]any{
-		"gateway":              map[string]any{"name": "platform-gateway", "namespace": "ingress", "routeNamespace": dchTestNamespace},
-		"tokenReviewAudiences": []any{"https://issuer.example"},
-	}, spec)
+	require.Equal(t, dchTestVersion, data[PlatformVersionKey])
+	require.Equal(t, "platform-gateway", data["gateway.name"])
+	require.Equal(t, "ingress", data["gateway.namespace"])
+	require.Equal(t, dchTestNamespace, data["gateway.routeNamespace"])
+	require.Equal(t, "https://issuer.example", data["auth.tokenReviewAudiences"])
+	service := newDCHService(dchNamespaceODH)
+	require.True(t, k8serr.IsNotFound(rr.Client.Get(t.Context(), client.ObjectKeyFromObject(service), service)))
 }
 
 func TestDCHRefusesUnownedResources(t *testing.T) {
-	for _, resource := range []string{"application", "config"} {
-		t.Run(resource, func(t *testing.T) {
-			m, rr := newDCHTestRequest(t, true)
-			var obj client.Object = newDCHService(dchNamespaceODH)
-			if resource == "config" {
-				obj = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: dchConfigName, Namespace: dchNamespaceODH}}
-			}
-			require.NoError(t, rr.Client.Create(context.Background(), obj))
-			err := m.prepareDataConnectHub(context.Background(), rr)
-			require.ErrorContains(t, err, "ownership conflict")
-			require.Empty(t, rr.Resources)
-			require.NoError(t, rr.Client.Get(context.Background(), client.ObjectKeyFromObject(obj), obj))
-			require.Empty(t, obj.GetOwnerReferences())
-		})
-	}
+	m, rr := newDCHTestRequest(t, true)
+	obj := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: dchConfigName, Namespace: dchNamespaceODH}}
+	require.NoError(t, rr.Client.Create(t.Context(), obj))
+	require.ErrorContains(t, m.prepareDataConnectHub(t.Context(), rr), "ownership conflict")
+	require.Empty(t, rr.Resources)
+	require.NoError(t, rr.Client.Get(t.Context(), client.ObjectKeyFromObject(obj), obj))
+	require.Empty(t, obj.GetOwnerReferences())
+}
+
+func TestDCHAcceptsUserOwnedApplicationWithoutAdoptingIt(t *testing.T) {
+	m, rr := newDCHTestRequest(t, true)
+	service := newDCHService(dchNamespaceODH)
+	service.Object["spec"] = map[string]any{"restService": map[string]any{"replicas": int64(3)}}
+	require.NoError(t, rr.Client.Create(t.Context(), service))
+	uid := service.GetUID()
+	require.NoError(t, m.prepareDataConnectHub(t.Context(), rr))
+	require.Len(t, rr.Resources, 1)
+	require.Equal(t, "ConfigMap", rr.Resources[0].GetKind())
+	require.NoError(t, rr.Client.Get(t.Context(), client.ObjectKeyFromObject(service), service))
+	require.Equal(t, uid, service.GetUID())
+	require.Empty(t, service.GetOwnerReferences())
+	require.Equal(t, int64(3), service.Object["spec"].(map[string]any)["restService"].(map[string]any)["replicas"])
 }
 
 func TestDCHCleanupWaitsForApplication(t *testing.T) {
@@ -162,7 +175,9 @@ func TestDCHCleanupWaitsForApplication(t *testing.T) {
 
 	// Re-enable while cleanup is running: never recreate/adopt a terminating CR.
 	owner.Spec.Capabilities.DataConnectHub.ManagementState = componentApi.CapabilityManaged
-	require.ErrorContains(t, m.prepareDataConnectHub(ctx, rr), "previous DataConnectService deletion")
+	require.NoError(t, m.prepareDataConnectHub(ctx, rr))
+	require.Len(t, rr.Resources, 1, "enabling the controller must not recreate the legacy application")
+	rr.Resources = nil
 	owner.Spec.Capabilities.DataConnectHub.ManagementState = componentApi.CapabilityRemoved
 	service.SetFinalizers(nil)
 	require.NoError(t, rr.Client.Update(ctx, service))
@@ -174,10 +189,23 @@ func TestDCHCleanupWaitsForApplication(t *testing.T) {
 func TestDCHDisablePreservesStandaloneApplication(t *testing.T) {
 	m, rr := newDCHTestRequest(t, false)
 	service := newDCHService(dchNamespaceODH)
+	service.SetName("user-owned-application")
+	service.SetFinalizers([]string{"dataconnecthub.opendatahub.io/finalizer"})
 	require.NoError(t, rr.Client.Create(context.Background(), service))
-	require.NoError(t, m.prepareDataConnectHub(context.Background(), rr))
+	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "dch-controller-role"}}
+	require.NoError(t, rr.Client.Create(t.Context(), role))
+	require.ErrorContains(t, m.prepareDataConnectHub(context.Background(), rr), "delete it and wait for its finalizer")
+	require.ErrorContains(t, m.cleanupClusterResources(context.Background(), rr), "delete it and wait for its finalizer")
+	require.NoError(t, rr.Client.Get(t.Context(), client.ObjectKeyFromObject(role), role), "controller RBAC must outlive user application cleanup")
 	require.NoError(t, rr.Client.Get(context.Background(), client.ObjectKeyFromObject(service), service))
 	require.True(t, service.GetDeletionTimestamp().IsZero())
+	require.NoError(t, rr.Client.Delete(t.Context(), service))
+	require.ErrorContains(t, m.prepareDataConnectHub(t.Context(), rr), "delete it and wait for its finalizer")
+	require.NoError(t, rr.Client.Get(t.Context(), client.ObjectKeyFromObject(service), service))
+	require.False(t, service.GetDeletionTimestamp().IsZero())
+	service.SetFinalizers(nil)
+	require.NoError(t, rr.Client.Update(t.Context(), service))
+	require.NoError(t, m.prepareDataConnectHub(t.Context(), rr))
 }
 
 func setDCHTestImages(t *testing.T) {
@@ -192,14 +220,12 @@ func TestDCHBundleRendering(t *testing.T) {
 	setDCHTestImages(t)
 	require.NoError(t, m.prepareDataConnectHub(context.Background(), rr))
 	require.NoError(t, m.renderDataConnectHub(context.Background(), rr))
-	applications, controllers := 0, 0
+	controllers := 0
 	for i := range rr.Resources {
 		obj := &rr.Resources[i]
 		require.NotEqual(t, "Namespace", obj.GetKind(), "the platform owns the shared namespace")
 		require.NotEqual(t, "DataConnectHub", obj.GetKind(), "there must not be another module CR")
-		if obj.GetKind() == "DataConnectService" {
-			applications++
-		}
+		require.NotEqual(t, "DataConnectService", obj.GetKind(), "the module must not create an application")
 		if obj.GetKind() == "CustomResourceDefinition" {
 			scope, _, err := unstructured.NestedString(obj.Object, "spec", "scope")
 			require.NoError(t, err)
@@ -229,7 +255,6 @@ func TestDCHBundleRendering(t *testing.T) {
 			require.True(t, found, name)
 		}
 	}
-	require.Equal(t, 1, applications)
 	require.Equal(t, 1, controllers)
 }
 
@@ -274,7 +299,8 @@ func TestDCHNamespaceRemovalFindsLegacyApplication(t *testing.T) {
 	legacy := newDCHService(dchTestNamespace)
 	require.NoError(t, controllerutil.SetControllerReference(owner, legacy, rr.Client.Scheme()))
 	require.NoError(t, rr.Client.Create(t.Context(), legacy))
-	require.ErrorContains(t, m.prepareDataConnectHub(t.Context(), rr), "set Removed and migrate")
+	require.NoError(t, m.prepareDataConnectHub(t.Context(), rr))
+	require.Len(t, rr.Resources, 1, "legacy applications are not moved or recreated")
 	owner.Spec.Capabilities.DataConnectHub.ManagementState = componentApi.CapabilityRemoved
 	pending, err := m.deleteDCHService(t.Context(), rr)
 	require.NoError(t, err)
@@ -346,16 +372,17 @@ func TestDCHBundlePreservesSharedServiceCA(t *testing.T) {
 	require.Equal(t, before, shared, "shared CA contents, annotations and ownership must remain untouched")
 }
 
-func TestDCHReadinessAndUpgradeHandshake(t *testing.T) {
+func TestDCHControllerReadinessDoesNotDependOnApplication(t *testing.T) {
 	for _, tc := range []struct {
-		name, childReady, degraded, version, wantReason string
-		stale, controllerPending, feastPending          bool
+		name, childReady, degraded, version, wantReason       string
+		noApplication, stale, controllerPending, feastPending bool
 	}{
+		{name: "no application", noApplication: true, wantReason: "Ready"},
 		{name: "ready", childReady: "True", degraded: "False", version: dchTestVersion, wantReason: "Ready"},
-		{name: "database prerequisite", childReady: "False", degraded: "True", version: "3.6.0", wantReason: "DatabaseSecretMissing"},
-		{name: "degraded", childReady: "True", degraded: "True", version: dchTestVersion, wantReason: "GatewayDegraded"},
-		{name: "stale status", childReady: "True", degraded: "False", version: dchTestVersion, stale: true, wantReason: "StaleStatus"},
-		{name: "upgrade pending", childReady: "True", degraded: "False", version: "3.6.0", wantReason: "UpgradePending"},
+		{name: "database prerequisite", childReady: "False", degraded: "True", version: "3.6.0", wantReason: "Ready"},
+		{name: "degraded", childReady: "True", degraded: "True", version: dchTestVersion, wantReason: "Ready"},
+		{name: "stale status", childReady: "True", degraded: "False", version: dchTestVersion, stale: true, wantReason: "Ready"},
+		{name: "child upgrade pending", childReady: "True", degraded: "False", version: "3.6.0", wantReason: "Ready"},
 		{name: "controller rollout", childReady: "True", degraded: "False", version: dchTestVersion, controllerPending: true, wantReason: "ControllerUnavailable"},
 		{name: "Feast controller rollout", childReady: "True", degraded: "False", version: dchTestVersion, feastPending: true, wantReason: "Ready"},
 	} {
@@ -382,8 +409,6 @@ func TestDCHReadinessAndUpgradeHandshake(t *testing.T) {
 					map[string]any{"name": "rest-service", "version": "1.0"},
 				},
 			}
-			require.NoError(t, controllerutil.SetControllerReference(owner, service, rr.Client.Scheme()))
-			require.NoError(t, rr.Client.Create(ctx, service))
 			deployment := &appsv1.Deployment{
 				ObjectMeta: metav1.ObjectMeta{Name: dchDeploymentName, Namespace: dchTestNamespace, Generation: 1},
 				Spec:       appsv1.DeploymentSpec{Replicas: ptr.To(int32(1))},
@@ -400,15 +425,33 @@ func TestDCHReadinessAndUpgradeHandshake(t *testing.T) {
 				feastDeployment.Status.UpdatedReplicas = 0
 			}
 			// Preload status; Create on the fake client follows status-subresource semantics.
-			rr.Client = fake.NewClientBuilder().WithScheme(rr.Client.Scheme()).WithObjects(
-				owner, service, deployment, feastDeployment, &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{Name: PlatformConfigCMName, Namespace: dchTestNamespace},
-					Data:       map[string]string{PlatformVersionKey: dchTestVersion},
-				},
-			).Build()
+			objects := []client.Object{owner, deployment, feastDeployment, &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: PlatformConfigCMName, Namespace: dchTestNamespace},
+				Data:       map[string]string{PlatformVersionKey: dchTestVersion},
+			}}
+			if !tc.noApplication {
+				require.NoError(t, controllerutil.SetControllerReference(owner, service, rr.Client.Scheme()))
+				objects = append(objects, service)
+			}
+			rr.Client = fake.NewClientBuilder().WithScheme(rr.Client.Scheme()).WithObjects(objects...).Build()
+			if tc.name == "degraded" {
+				rr.Conditions.MarkTrue(fwapi.ConditionTypeDegraded)
+			}
 			require.NoError(t, m.reportDataConnectHubStatus(ctx, rr))
 			condition := rr.Conditions.GetCondition(dchReadyCondition)
 			require.Equal(t, tc.wantReason, condition.Reason)
+			if tc.noApplication {
+				for _, release := range owner.Status.Releases {
+					require.NotContains(t, release.Name, dchReleasePrefix)
+				}
+			} else if tc.wantReason == "Ready" {
+				for _, release := range owner.Status.Releases {
+					require.NotContains(t, release.Name, dchReleasePrefix, "application metadata is no longer a module release")
+				}
+			}
+			if tc.name == "degraded" {
+				require.Equal(t, metav1.ConditionFalse, rr.Conditions.GetCondition(fwapi.ConditionTypeDegraded).Status)
+			}
 			require.NoError(t, m.reconcilePlatformVersion(ctx, rr))
 			if tc.wantReason == "Ready" && !tc.feastPending {
 				require.Equal(t, metav1.ConditionTrue, condition.Status)
@@ -420,9 +463,6 @@ func TestDCHReadinessAndUpgradeHandshake(t *testing.T) {
 				require.Equal(t, metav1.ConditionFalse, condition.Status)
 				require.Equal(t, "3.6.0", getPlatformRelease(owner))
 			}
-			if tc.name == "degraded" {
-				require.Equal(t, metav1.ConditionTrue, rr.Conditions.GetCondition(fwapi.ConditionTypeDegraded).Status)
-			}
 			owner.Spec.Capabilities.DataConnectHub.ManagementState = componentApi.CapabilityRemoved
 			require.NoError(t, m.reportDataConnectHubStatus(ctx, rr))
 			for _, release := range owner.Status.Releases {
@@ -430,4 +470,55 @@ func TestDCHReadinessAndUpgradeHandshake(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDCHModuleReadyDoesNotFlipWhenApplicationLosesDatabase(t *testing.T) {
+	m, rr := newDCHTestRequest(t, true)
+	owner := rr.Instance.(*componentApi.FeastOperator)
+	controller := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: dchDeploymentName, Namespace: dchTestNamespace, Generation: 1},
+		Spec:       appsv1.DeploymentSpec{Replicas: ptr.To(int32(1))},
+		Status:     appsv1.DeploymentStatus{ObservedGeneration: 1, UpdatedReplicas: 1, ReadyReplicas: 1},
+	}
+	require.NoError(t, controllerutil.SetControllerReference(owner, controller, rr.Client.Scheme()))
+	feast := controller.DeepCopy()
+	feast.Name = deploymentName
+	application := newDCHService(dchNamespaceODH)
+	application.Object["status"] = map[string]any{
+		"conditions": []any{map[string]any{"type": "Ready", "status": "True"}},
+	}
+	rr.Client = fake.NewClientBuilder().WithScheme(rr.Client.Scheme()).WithObjects(
+		owner, controller, feast, application, &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: PlatformConfigCMName, Namespace: dchTestNamespace},
+			Data:       map[string]string{PlatformVersionKey: dchTestVersion},
+		},
+	).Build()
+
+	ctx := t.Context()
+	require.NoError(t, m.reportDataConnectHubStatus(ctx, rr))
+	require.True(t, rr.Conditions.IsHappy(), "module Ready must reflect operator rollout")
+	require.NoError(t, m.reconcilePlatformVersion(ctx, rr))
+	require.Equal(t, dchTestVersion, getPlatformRelease(owner))
+
+	require.NoError(t, rr.Client.Get(ctx, client.ObjectKeyFromObject(application), application))
+	application.Object["status"] = map[string]any{
+		"conditions": []any{
+			map[string]any{"type": "Ready", "status": "False", "reason": "DatabaseSecretMissing"},
+			map[string]any{"type": "ProvisioningSucceeded", "status": "False", "reason": "DatabaseSecretMissing"},
+			map[string]any{"type": "Degraded", "status": "True", "reason": "DatabaseSecretMissing"},
+		},
+	}
+	require.NoError(t, rr.Client.Update(ctx, application))
+	require.NoError(t, rr.Client.Get(ctx, client.ObjectKeyFromObject(application), application))
+	childConditions, found, err := unstructured.NestedSlice(application.Object, "status", "conditions")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "False", childConditions[0].(map[string]any)["status"])
+	require.NoError(t, m.reportDataConnectHubStatus(ctx, rr))
+	require.True(t, rr.Conditions.IsHappy(), "unready application must not flip module Ready")
+	require.Equal(t, metav1.ConditionTrue, rr.Conditions.GetCondition(dchReadyCondition).Status)
+	require.Equal(t, metav1.ConditionTrue, rr.Conditions.GetCondition(fwapi.ConditionTypeReady).Status)
+	require.Equal(t, metav1.ConditionFalse, rr.Conditions.GetCondition(fwapi.ConditionTypeDegraded).Status)
+	require.NoError(t, m.reconcilePlatformVersion(ctx, rr))
+	require.Equal(t, dchTestVersion, getPlatformRelease(owner))
 }

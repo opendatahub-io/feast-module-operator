@@ -132,9 +132,6 @@ func NewReconciler(
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&corev1.Service{}).
 		Owns(&networkingv1.NetworkPolicy{}).
-		OwnsGVK(dchServiceGVK,
-			reconciler.Dynamic(reconciler.CrdExists(dchServiceGVK)),
-			reconciler.WithPredicates(predicate.ResourceVersionChangedPredicate{})).
 		Owns(&appsv1.Deployment{}, reconciler.WithPredicates(predicates.DefaultDeploymentPredicate)).
 		Owns(&batchv1.Job{}).
 		Owns(&promv1.ServiceMonitor{}).
