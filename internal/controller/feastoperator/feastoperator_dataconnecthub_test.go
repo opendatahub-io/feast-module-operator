@@ -97,8 +97,11 @@ func newDCHTestRequest(t *testing.T, enabled bool) (*Module, *odhtypes.Reconcili
 func TestDCHDisabledWithoutInstalledAPI(t *testing.T) {
 	m, rr := newDCHTestRequest(t, false)
 	m.reader = fake.NewClientBuilder().WithScheme(rr.Client.Scheme()).WithInterceptorFuncs(interceptor.Funcs{
-		Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
-			return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: dchServiceGVK.Group, Kind: dchServiceGVK.Kind}}
+		Get: func(ctx context.Context, cli client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*unstructured.Unstructured); ok {
+				return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: dchServiceGVK.Group, Kind: dchServiceGVK.Kind}}
+			}
+			return cli.Get(ctx, key, obj, opts...)
 		},
 	}).Build()
 	require.NoError(t, m.prepareDataConnectHub(context.Background(), rr))
@@ -163,6 +166,9 @@ func TestDCHCleanupWaitsForApplication(t *testing.T) {
 	require.NoError(t, rr.Client.Create(ctx, service))
 	controller := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: dchDeploymentName, Namespace: dchTestNamespace}}
 	require.NoError(t, rr.Client.Create(ctx, controller))
+	require.NoError(t, controllerutil.SetControllerReference(owner, controller, rr.Client.Scheme()))
+	require.NoError(t, rr.Client.Update(ctx, controller))
+	config := newDCHCleanupConfig(t, rr)
 	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "dch-controller-role"}}
 	require.NoError(t, rr.Client.Create(ctx, role))
 
@@ -171,7 +177,10 @@ func TestDCHCleanupWaitsForApplication(t *testing.T) {
 	require.NoError(t, rr.Client.Get(ctx, client.ObjectKeyFromObject(controller), controller))
 	require.NoError(t, rr.Client.Get(ctx, client.ObjectKeyFromObject(role), role))
 	require.NoError(t, rr.Client.Get(ctx, client.ObjectKeyFromObject(service), service))
-	require.False(t, service.GetDeletionTimestamp().IsZero())
+	require.True(t, service.GetDeletionTimestamp().IsZero(), "cleanup must not delete the application")
+	require.NoError(t, rr.Client.Get(ctx, client.ObjectKeyFromObject(config), config))
+	require.Equal(t, "Removed", config.Data[dchManagementStateKey])
+	require.NotEmpty(t, config.Annotations[dchCleanupRequest])
 
 	// Re-enable while cleanup is running: never recreate/adopt a terminating CR.
 	owner.Spec.Capabilities.DataConnectHub.ManagementState = componentApi.CapabilityManaged
@@ -181,6 +190,8 @@ func TestDCHCleanupWaitsForApplication(t *testing.T) {
 	owner.Spec.Capabilities.DataConnectHub.ManagementState = componentApi.CapabilityRemoved
 	service.SetFinalizers(nil)
 	require.NoError(t, rr.Client.Update(ctx, service))
+	acknowledgeDCHCleanup(t, rr, config)
+	require.Error(t, m.prepareDataConnectHub(ctx, rr), "foreground controller deletion must finish before config removal")
 	require.NoError(t, m.prepareDataConnectHub(ctx, rr))
 	require.NoError(t, m.renderDataConnectHub(ctx, rr))
 	require.Empty(t, rr.Resources, "DCH controller resources can now be garbage-collected")
@@ -192,20 +203,39 @@ func TestDCHDisablePreservesStandaloneApplication(t *testing.T) {
 	service.SetName("user-owned-application")
 	service.SetFinalizers([]string{"dataconnecthub.opendatahub.io/finalizer"})
 	require.NoError(t, rr.Client.Create(context.Background(), service))
+	config := newDCHCleanupConfig(t, rr)
 	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "dch-controller-role"}}
 	require.NoError(t, rr.Client.Create(t.Context(), role))
-	require.ErrorContains(t, m.prepareDataConnectHub(context.Background(), rr), "delete it and wait for its finalizer")
-	require.ErrorContains(t, m.cleanupClusterResources(context.Background(), rr), "delete it and wait for its finalizer")
+	require.Error(t, m.prepareDataConnectHub(context.Background(), rr))
+	require.ErrorContains(t, m.cleanupClusterResources(context.Background(), rr), "waiting for DataConnectService cleanup")
 	require.NoError(t, rr.Client.Get(t.Context(), client.ObjectKeyFromObject(role), role), "controller RBAC must outlive user application cleanup")
 	require.NoError(t, rr.Client.Get(context.Background(), client.ObjectKeyFromObject(service), service))
 	require.True(t, service.GetDeletionTimestamp().IsZero())
-	require.NoError(t, rr.Client.Delete(t.Context(), service))
-	require.ErrorContains(t, m.prepareDataConnectHub(t.Context(), rr), "delete it and wait for its finalizer")
-	require.NoError(t, rr.Client.Get(t.Context(), client.ObjectKeyFromObject(service), service))
-	require.False(t, service.GetDeletionTimestamp().IsZero())
 	service.SetFinalizers(nil)
 	require.NoError(t, rr.Client.Update(t.Context(), service))
+	acknowledgeDCHCleanup(t, rr, config)
 	require.NoError(t, m.prepareDataConnectHub(t.Context(), rr))
+	require.NoError(t, rr.Client.Get(t.Context(), client.ObjectKeyFromObject(service), service))
+	require.True(t, service.GetDeletionTimestamp().IsZero())
+}
+
+func newDCHCleanupConfig(t *testing.T, rr *odhtypes.ReconciliationRequest) *corev1.ConfigMap {
+	t.Helper()
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: dchConfigName, Namespace: dchNamespaceODH}, Data: map[string]string{dchManagementStateKey: "Managed"}}
+	require.NoError(t, controllerutil.SetControllerReference(rr.Instance, cm, rr.Client.Scheme()))
+	require.NoError(t, rr.Client.Create(t.Context(), cm))
+	return cm
+}
+
+func acknowledgeDCHCleanup(t *testing.T, rr *odhtypes.ReconciliationRequest, cm *corev1.ConfigMap) {
+	t.Helper()
+	require.NoError(t, rr.Client.Get(t.Context(), client.ObjectKeyFromObject(cm), cm))
+	if cm.Annotations == nil {
+		cm.Annotations = map[string]string{}
+	}
+	cm.Annotations[dchCleanupAcknowledged] = cm.Annotations[dchCleanupRequest]
+	controllerutil.RemoveFinalizer(cm, dchCleanupFinalizer)
+	require.NoError(t, rr.Client.Update(t.Context(), cm))
 }
 
 func setDCHTestImages(t *testing.T) {
@@ -301,11 +331,15 @@ func TestDCHNamespaceRemovalFindsLegacyApplication(t *testing.T) {
 	require.NoError(t, rr.Client.Create(t.Context(), legacy))
 	require.NoError(t, m.prepareDataConnectHub(t.Context(), rr))
 	require.Len(t, rr.Resources, 1, "legacy applications are not moved or recreated")
+	config := newDCHCleanupConfig(t, rr)
 	owner.Spec.Capabilities.DataConnectHub.ManagementState = componentApi.CapabilityRemoved
 	pending, err := m.deleteDCHService(t.Context(), rr)
 	require.NoError(t, err)
 	require.True(t, pending)
-	require.Error(t, rr.Client.Get(t.Context(), client.ObjectKeyFromObject(legacy), legacy))
+	require.NoError(t, rr.Client.Get(t.Context(), client.ObjectKeyFromObject(legacy), legacy))
+	require.True(t, legacy.GetDeletionTimestamp().IsZero())
+	require.NoError(t, rr.Client.Get(t.Context(), client.ObjectKeyFromObject(config), config))
+	require.Equal(t, "Removed", config.Data[dchManagementStateKey])
 }
 
 func TestDCHBundlePreservesSharedServiceCA(t *testing.T) {

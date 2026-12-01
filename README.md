@@ -83,11 +83,19 @@ Application sizing, tracing, and connector overrides remain entirely user-owned.
 Existing unowned ConfigMaps and controller resources cause an ownership conflict
 rather than being silently adopted; user-owned application CRs are allowed.
 
-On DCH removal, legacy module-owned applications are deleted first and their
-finalizers must complete before the controller/RBAC can be removed. A user-owned
-application must be deleted by its owner and finish finalizing before controller
-removal can proceed; otherwise the module reports an actionable error instead of
-orphaning its finalizer. Application CRDs and the shared namespace are retained.
+On DCH removal, the module writes explicit `capability.managementState: Removed`
+intent and a fresh cleanup-request annotation to its DCH ConfigMap. DCH explicitly
+removes application operands and access grants, preserves user application CRs
+and credentials, drops its application finalizers, and acknowledges that request.
+The module then stops dc-controller with foreground deletion before deleting the
+configuration and allowing GC to remove controller RBAC. Keeping the Removed
+configuration until all controller pods stop prevents accidental reprovisioning.
+The same handshake runs during module deletion. Application CRDs and infrastructure
+namespaces are retained. An older/unavailable controller or cleanup failure keeps
+the controller/configuration/RBAC in place; there is no automatic timeout that
+could orphan finalizers. This protocol requires the matching controller from
+[DCH #562](https://github.com/opendatahub-io/data-connect-hub/pull/562); a missing
+finalizer or an old acknowledgment is not interpreted as cleanup success.
 `FeastOperator` and DSC readiness reflect the DCH
 controller rollout, not application or database readiness. Check the
 `DataConnectService` status for application health; the module acknowledges a

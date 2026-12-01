@@ -161,6 +161,7 @@ func (m *Module) prepareDataConnectHub(ctx context.Context, rr *odhtypes.Reconci
 	data := map[string]string{
 		PlatformVersionKey: version, "distribution.name": m.cfg.PlatformType, "distribution.version": version,
 		"gateway.routeNamespace": m.cfg.ApplicationsNamespace,
+		dchManagementStateKey:    "Managed",
 	}
 	capability := owner.Spec.Capabilities.DataConnectHub
 	if capability.Gateway != nil {
@@ -296,40 +297,11 @@ func injectDCHImages(obj *unstructured.Unstructured, images map[string]string) e
 	return fmt.Errorf("DCH controller Deployment does not contain manager container")
 }
 
-// deleteDCHService deletes only applications owned by an earlier version of
-// this module. A user-owned application must be removed by its owner before
-// dc-controller and its RBAC can be torn down: its finalizer needs the controller.
+// deleteDCHService signals application cleanup without deleting application
+// CRs. Both normal removal and the module finalizer use this handshake before
+// removing the controller or its permissions.
 func (m *Module) deleteDCHService(ctx context.Context, rr *odhtypes.ReconciliationRequest) (bool, error) {
-	var services unstructured.UnstructuredList
-	services.SetGroupVersionKind(dchServiceGVK.GroupVersion().WithKind("DataConnectServiceList"))
-	if err := m.dchReader(rr).List(ctx, &services); err != nil {
-		if k8serr.IsNotFound(err) || meta.IsNoMatchError(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("listing DCH applications for cleanup: %w", err)
-	}
-	pending := false
-	var userApplication *unstructured.Unstructured
-	for i := range services.Items {
-		service := &services.Items[i]
-		if !ownedByDataModule(service, rr.Instance.(*componentApi.FeastOperator)) {
-			if userApplication == nil {
-				userApplication = service
-			}
-			continue
-		}
-		pending = true
-		if service.GetDeletionTimestamp().IsZero() {
-			uid := service.GetUID()
-			if err := rr.Client.Delete(ctx, service, &client.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); client.IgnoreNotFound(err) != nil {
-				return false, fmt.Errorf("deleting DCH application: %w", err)
-			}
-		}
-	}
-	if userApplication != nil {
-		return true, fmt.Errorf("DataConnectService %s/%s is user-owned; delete it and wait for its finalizer before removing the DCH controller", userApplication.GetNamespace(), userApplication.GetName())
-	}
-	return pending, nil
+	return m.reconcileDCHRemoval(ctx, rr)
 }
 
 func (m *Module) deleteDCHConfig(ctx context.Context, rr *odhtypes.ReconciliationRequest) error {

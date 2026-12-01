@@ -28,15 +28,18 @@ import (
 const dchLifecycleCapabilityLabel = "data.opendatahub.io/capability"
 
 // testDataConnectHubRemoval exercises the running module controller and its
-// real GC against the integration cluster. The test finalizer models a DCH
-// application owned by an older module version that has not finished cleanup;
+// real GC against the integration cluster. The test models the DCH cleanup
+// acknowledgment while preserving a user-owned application;
 // no database or live DCH service is needed for the lifecycle contract.
 func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 	g := NewWithT(t)
 	const (
-		holdFinalizer = "test.opendatahub.io/dch-cleanup-hold"
-		gatewayName   = "dch-lifecycle-gateway"
-		audience      = "https://dch-lifecycle.example"
+		holdFinalizer       = "test.opendatahub.io/dch-cleanup-hold"
+		gatewayName         = "dch-lifecycle-gateway"
+		audience            = "https://dch-lifecycle.example"
+		cleanupFinalizer    = "dataconnecthub.opendatahub.io/capability-cleanup"
+		cleanupRequest      = "dataconnecthub.opendatahub.io/cleanup-request"
+		cleanupAcknowledged = "dataconnecthub.opendatahub.io/cleanup-acknowledged"
 	)
 	// Keep dc-controller inert so this test controls the simulated application
 	// cleanup. Workload readiness and DCH's own finalizer have separate tests.
@@ -58,6 +61,7 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "dch-lifecycle-"}}
 	g.Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
+	config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "opendatahub-dataconnecthub-config", Namespace: namespace.Name}}
 	application := &unstructured.Unstructured{}
 	application.SetGroupVersionKind(schema.GroupVersionKind{
 		Group: "dataconnecthub.opendatahub.io", Version: "v1alpha1", Kind: "DataConnectService",
@@ -71,6 +75,7 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 	t.Cleanup(func() {
 		if heldUID != "" {
 			g.Expect(support.ReleaseFinalizer(ctx, k8sClient, application, heldUID, holdFinalizer)).To(Succeed())
+			g.Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, application, &client.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &heldUID}}))).To(Succeed())
 		}
 		g.Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			fresh := &componentsv1alpha1.FeastOperator{}
@@ -80,6 +85,22 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 			fresh.Spec.Capabilities = savedCapabilities
 			return k8sClient.Update(ctx, fresh)
 		})).To(Succeed())
+		// The controller is deliberately inert in this module-only test. On
+		// failure, complete only the simulated handshake this test owns so the
+		// shared module is not stranded with the restored Removed capability.
+		g.Eventually(func() bool {
+			fresh := &corev1.ConfigMap{}
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(config), fresh); err != nil {
+				return k8serr.IsNotFound(err)
+			}
+			if fresh.Data["capability.managementState"] != "Removed" || fresh.Annotations[cleanupRequest] == "" {
+				return false
+			}
+			fresh.Annotations[cleanupAcknowledged] = fresh.Annotations[cleanupRequest]
+			controllerutil.RemoveFinalizer(fresh, cleanupFinalizer)
+			_ = k8sClient.Update(ctx, fresh)
+			return false
+		}).WithTimeout(timeout).WithPolling(interval).Should(BeTrue())
 		g.Eventually(func() bool {
 			err := k8sClient.Get(ctx, client.ObjectKeyFromObject(application), application.DeepCopy())
 			return k8serr.IsNotFound(err) || meta.IsNoMatchError(err)
@@ -114,7 +135,6 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 		}
 		return k8sClient.Update(ctx, ct.module)
 	})).To(Succeed())
-	config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "opendatahub-dataconnecthub-config", Namespace: namespace.Name}}
 	g.Eventually(func(g Gomega) {
 		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(config), config)).To(Succeed())
 		g.Expect(config.Data).To(HaveKeyWithValue("gateway.name", gatewayName))
@@ -126,17 +146,21 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(application), application.DeepCopy())
 		return k8serr.IsNotFound(err)
 	}).WithTimeout(10*time.Second).WithPolling(interval).Should(BeTrue(), "the module must not create an application")
-	// Model an application created by an older version of the module. It must
-	// still be deleted before the module tears down the controller's RBAC.
-	g.Expect(controllerutil.SetControllerReference(ct.module, application, k8sClient.Scheme())).To(Succeed())
+	// A user-owned application must survive capability removal with its spec,
+	// UID, and unrelated finalizers intact.
+	application.Object["spec"] = map[string]any{"restService": map[string]any{"replicas": int64(2)}}
 	g.Expect(k8sClient.Create(ctx, application)).To(Succeed())
 	heldUID = application.GetUID()
 	owner := metav1.GetControllerOf(application)
-	g.Expect(owner).NotTo(BeNil())
-	g.Expect(owner.UID).To(Equal(moduleUID))
-	g.Expect(owner.Kind).To(Equal(componentsv1alpha1.FeastOperatorKind))
-	g.Expect(owner.APIVersion).To(Equal(componentsv1alpha1.GroupVersion.String()))
+	g.Expect(owner).To(BeNil())
 	g.Expect(application.GetFinalizers()).To(ContainElement(holdFinalizer))
+	g.Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(config), config); err != nil {
+			return err
+		}
+		controllerutil.AddFinalizer(config, cleanupFinalizer)
+		return k8sClient.Update(ctx, config)
+	})).To(Succeed())
 	var installed []client.Object
 	g.Eventually(func(g Gomega) {
 		installed = nil
@@ -164,7 +188,10 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 	})).To(Succeed())
 	g.Eventually(func(g Gomega) {
 		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(application), application)).To(Succeed())
-		g.Expect(application.GetDeletionTimestamp()).NotTo(BeNil())
+		g.Expect(application.GetDeletionTimestamp()).To(BeNil())
+		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(config), config)).To(Succeed())
+		g.Expect(config.Data).To(HaveKeyWithValue("capability.managementState", "Removed"))
+		g.Expect(config.Annotations[cleanupRequest]).NotTo(BeEmpty())
 	}).WithTimeout(timeout).WithPolling(interval).Should(Succeed())
 	g.Consistently(func(g Gomega) {
 		for _, obj := range installed {
@@ -174,8 +201,16 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 			g.Expect(fresh.GetDeletionTimestamp()).To(BeNil())
 		}
 	}).WithTimeout(10 * time.Second).WithPolling(interval).Should(Succeed())
-	g.Expect(support.ReleaseFinalizer(ctx, k8sClient, application, heldUID, holdFinalizer)).To(Succeed())
-	waitForDeleted(t, application)
+	// Simulate dc-controller completing explicit operand cleanup. This tests
+	// module ordering and GC, not dc-controller's cleanup implementation.
+	g.Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(config), config); err != nil {
+			return err
+		}
+		config.Annotations[cleanupAcknowledged] = config.Annotations[cleanupRequest]
+		controllerutil.RemoveFinalizer(config, cleanupFinalizer)
+		return k8sClient.Update(ctx, config)
+	})).To(Succeed())
 	// Check actual cluster state after GC, not just an empty render result.
 	g.Eventually(func(g Gomega) {
 		for _, list := range dchLifecycleResourceLists() {
@@ -186,6 +221,13 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 		}
 	}).WithTimeout(timeout).WithPolling(interval).Should(Succeed())
 	waitForDeleted(t, config)
+	g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(application), application)).To(Succeed())
+	g.Expect(application.GetUID()).To(Equal(heldUID))
+	g.Expect(application.GetDeletionTimestamp()).To(BeNil())
+	g.Expect(application.GetFinalizers()).To(ContainElement(holdFinalizer))
+	replicas, _, err := unstructured.NestedInt64(application.Object, "spec", "restService", "replicas")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(replicas).To(Equal(int64(2)))
 	g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ct.module), ct.module)).To(Succeed())
 	g.Expect(ct.module.UID).To(Equal(moduleUID))
 	g.Expect(ct.module.Spec.Capabilities.FeatureStore.ManagementState).To(Equal(componentsv1alpha1.CapabilityManaged))
