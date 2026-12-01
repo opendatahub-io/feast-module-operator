@@ -136,4 +136,57 @@ if is_resolved_pr_image "$image_ref" "$image_repo" 'quay.io/opendatahub/odh-feas
   exit 1
 fi
 
+drift="$tmp/drift"
+mkdir -p "$drift/head-committed" "$drift/base-committed" \
+  "$drift/head-generated" "$drift/base-generated"
+for side in head base; do
+  printf 'committed\n' > "$drift/${side}-committed/stale.yaml"
+  printf 'generated\n' > "$drift/${side}-generated/stale.yaml"
+done
+
+changed="$(
+  printf 'stale.yaml\n' | changed_tolerated_drift \
+    "$drift/head-committed" "$drift/base-committed" \
+    "$drift/head-generated" "$drift/base-generated"
+)"
+if [ -n "$changed" ]; then
+  printf 'unchanged stale drift was treated as changed: %s\n' "$changed" >&2
+  exit 1
+fi
+
+printf 'manual edit\n' > "$drift/head-committed/stale.yaml"
+changed="$(
+  printf 'stale.yaml\n' | changed_tolerated_drift \
+    "$drift/head-committed" "$drift/base-committed" \
+    "$drift/head-generated" "$drift/base-generated"
+)"
+if [ "$changed" != 'stale.yaml' ]; then
+  printf 'a stale committed file change was not reported: %s\n' "$changed" >&2
+  exit 1
+fi
+
+printf 'committed\n' > "$drift/head-committed/stale.yaml"
+printf 'generated again\n' > "$drift/head-generated/stale.yaml"
+changed="$(
+  printf 'stale.yaml\n' | changed_tolerated_drift \
+    "$drift/head-committed" "$drift/base-committed" \
+    "$drift/head-generated" "$drift/base-generated"
+)"
+if [ "$changed" != 'stale.yaml' ]; then
+  printf 'a stale generated file change was not reported: %s\n' "$changed" >&2
+  exit 1
+fi
+
+printf 'extra\n' > "$drift/head-committed/extra.yaml"
+printf 'extra\n' > "$drift/base-committed/extra.yaml"
+changed="$(
+  printf 'extra.yaml\n' | changed_tolerated_drift \
+    "$drift/head-committed" "$drift/base-committed" \
+    "$drift/head-generated" "$drift/base-generated"
+)"
+if [ -n "$changed" ]; then
+  printf 'unchanged extra-file drift was treated as changed: %s\n' "$changed" >&2
+  exit 1
+fi
+
 printf 'validate-build helper tests passed\n'

@@ -24,7 +24,33 @@ validating `Containerfile` instead.
 
 The workflow installs Python dependencies from the hash-locked
 `scripts/requirements-validation.txt`; there is no unpinned package-manager
-fallback.
+fallback. The file is committed on purpose: `pip install --require-hashes`
+needs it, and it keeps every job on the same verified PyYAML artifact instead
+of five separate floating installs.
+
+## Tool pins
+
+The workflow installs Helm, kustomize, kubeconform, and kind at the exact
+versions in its `SIM_*` environment variables, and verifies each download
+against a SHA-256 from the project's published checksum file. The pins are
+deliberate: a CI run must not change because upstream published a release, and
+the install step fails closed when a version and its checksum disagree.
+
+To bump a tool, change its version and checksum together in one reviewed
+change. The checksum sources are:
+
+| Tool | Version | Checksum |
+| --- | --- | --- |
+| Helm | `SIM_HELM_VERSION` | `https://get.helm.sh/helm-v<version>-linux-amd64.tar.gz.sha256sum` |
+| kustomize | `SIM_KUSTOMIZE_VERSION` | `checksums.txt` on the `kustomize/v<version>` GitHub release |
+| kubeconform | `SIM_KUBECONFORM_VERSION` | `CHECKSUMS` on the `v<version>` GitHub release |
+| kind | `SIM_KIND_VERSION` | `kind-linux-amd64.sha256sum` on the `v<version>` GitHub release |
+
+`SIM_KUBERNETES_VERSION` is the Kubernetes schema version kubeconform
+validates against; it is not a downloaded artifact. Keep it on the same minor
+version as the `k8s.io/api` module in `go.mod`. Dependency bots do not manage
+these: they are not package-manager dependencies, so the bump is a reviewed
+change.
 
 ## What each job covers
 
@@ -36,6 +62,15 @@ fallback.
 | Validate Helm Chart | A chart that renders the wrong resources, and `config/chart` drifting from `make helm` |
 | Build Container Image | A Containerfile that builds a binary the runtime image cannot start, or an image that ships no `manifests/feastoperator/` |
 | Operator e2e | A PR-built image that deploys but cannot run the operator, a live Deployment that runs a different image than the one this PR pushed, or a platform overlay whose operands never become Ready |
+
+## Testing the gate
+
+The static job runs `scripts/validate-build_test.sh`,
+`scripts/pr-validation-summary_test.sh`, and
+`scripts/manifest_contract_test.py`. They take a few seconds, run in parallel
+with the e2e jobs, and cover the parts that decide whether the gate itself can
+be trusted: the summary's pass/fail aggregation, the exact-image assertion, and
+teardown only touching resources the run created.
 
 ## Why the chart check exists
 
@@ -54,17 +89,19 @@ compared:
 | Situation | Result |
 | --- | --- |
 | `config/chart` matches `make helm` | pass |
-| Drift exists, and the base ref drifts the same files | warning, pass |
+| Drift exists, and this PR leaves both sides of a file the base ref already drifts unchanged | warning, pass |
+| Drift exists, and this PR changes a file that is still stale | fail |
 | Drift exists and the base ref does not drift the same files | fail |
 | No base ref supplied (for example a local run) | fail |
 
-The middle row is the only tolerated case, and it is a subset rule: the check
-compares the *names* of the drifted files, not the size of the drift. A pull
-request that adds drift to a file the base ref already drifts on passes,
-because that file name is already in the tolerated set. What it cannot do is
-push drift into a file that is clean on the base ref. After the base branch is
-regenerated and this branch rebases, that file becomes new drift here and must
-be regenerated and committed before the check passes.
+The tolerated case is narrow: a file already stale on the base ref passes only
+when this PR leaves both its committed content and its generated content
+unchanged. Changing a file that is still stale fails, even if the file name is
+already in the base drift set, because that can hide a chart regression behind
+pre-existing drift. Regenerating the file so it matches `make helm` removes it
+from the drift set and passes. After the base branch is regenerated and this
+branch rebases, a previously tolerated file becomes new drift here and must be
+regenerated and committed.
 
 ## Operator e2e
 

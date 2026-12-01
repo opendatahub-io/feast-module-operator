@@ -63,7 +63,7 @@ KUSTOMIZE_VERSION="${KUSTOMIZE_VERSION:-v5.8.1}"
 HELM_BIN="${HELM_BIN:-}"
 KUSTOMIZE_BIN="${KUSTOMIZE_BIN:-}"
 KUBECONFORM_BIN="${KUBECONFORM_BIN:-kubeconform}"
-KUBERNETES_VERSION="${KUBERNETES_VERSION:-1.31.0}"
+KUBERNETES_VERSION="${KUBERNETES_VERSION:-1.37.0}"
 MANIFEST_CONTRACT="${MANIFEST_CONTRACT:-scripts/manifest_contract.py}"
 
 info() { printf 'ℹ️  %s\n' "$*"; }
@@ -74,6 +74,39 @@ err()  { printf '❌ %s\n' "$*" >&2; }
 format_tolerated_drift() {
   local base_ref="$1"
   awk -v base="$base_ref" '{ print "   tolerated (already stale on " base "): " $0 }'
+}
+
+# same_file <left> <right>
+#
+# True when both paths are absent, or both exist with identical contents.
+same_file() {
+  local left="$1" right="$2"
+
+  if [ -e "$left" ] && [ -e "$right" ]; then
+    cmp -s "$left" "$right"
+    return
+  fi
+
+  [ ! -e "$left" ] && [ ! -e "$right" ]
+}
+
+# changed_tolerated_drift <head-committed> <base-committed> <head-generated> <base-generated>
+#
+# Reads chart-relative paths on stdin and echoes the paths whose committed or
+# generated content changed on this branch. Paths that stayed byte-identical on
+# both sides are pre-existing drift, not drift this PR added.
+changed_tolerated_drift() {
+  local head_committed="${1%/}" base_committed="${2%/}"
+  local head_generated="${3%/}" base_generated="${4%/}"
+  local rel
+
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    if ! same_file "$head_committed/$rel" "$base_committed/$rel" ||
+       ! same_file "$head_generated/$rel" "$base_generated/$rel"; then
+      printf '%s\n' "$rel"
+    fi
+  done
 }
 
 chart_drift_supported() {
@@ -458,14 +491,10 @@ run_chart_drift() {
   # behind on regeneration. Regenerate the base ref as well and compare the two
   # sets of drifted files. Only files this PR starts to drift are its fault.
   #
-  # The comparison is a set difference, not string equality: a PR that
-  # regenerates one of several stale files reduces the drift set, and that is
-  # an improvement, not a regression.
-  #
-  # Residual gap: a file that is already stale on the base ref stays tolerated
-  # even if this PR makes its drift worse. That is bounded by the base ref
-  # being cleaned up (see the follow-up), and it is still strictly better than
-  # blocking every PR on drift the repository already shipped.
+  # A file that was already stale on the base ref is tolerated only when this
+  # PR leaves both its committed and generated content unchanged. Changing a
+  # file that is still stale could hide a chart regression behind drift the
+  # base ref already shipped, so that case fails instead.
   local base_ref="${CHART_DRIFT_BASE_REF:-}"
   if [ -z "$base_ref" ]; then
     err "CHART_DRIFT_BASE_REF is not set, so pre-existing drift cannot be told apart from drift this PR adds"
@@ -491,7 +520,23 @@ run_chart_drift() {
     return 1
   fi
 
-  if [ -z "$added_drift" ]; then
+  local tolerated_drift
+  if ! tolerated_drift="$(LC_ALL=C comm -12 <(printf '%s\n' "$head_drift") <(printf '%s\n' "$base_drift"))"; then
+    err "could not compare the HEAD and $base_ref drift sets"
+    return 1
+  fi
+
+  local changed_tolerated=""
+  if [ -n "$tolerated_drift" ]; then
+    if ! changed_tolerated="$(printf '%s\n' "$tolerated_drift" |
+      changed_tolerated_drift "$CHART_DIR" "$tmp/base-committed" \
+        "$tmp/head/$CHART_DIR" "$tmp/base/$CHART_DIR")"; then
+      err "could not compare the tolerated drift with $base_ref"
+      return 1
+    fi
+  fi
+
+  if [ -z "$added_drift" ] && [ -z "$changed_tolerated" ]; then
     warn "config/chart already does not match 'make helm' output on $base_ref; this PR adds no drift:"
     printf '%s\n' "$head_drift" | format_tolerated_drift "$base_ref"
     warn "  config/chart is what manifests-config.yaml consumes (sourcePath: config/chart)."
@@ -500,7 +545,12 @@ run_chart_drift() {
   fi
 
   err "config/chart does not match 'make helm' output:"
-  printf '%s\n' "$added_drift" | sed 's/^/   new drift: /'
+  if [ -n "$added_drift" ]; then
+    printf '%s\n' "$added_drift" | sed 's/^/   new drift: /'
+  fi
+  if [ -n "$changed_tolerated" ]; then
+    printf '%s\n' "$changed_tolerated" | sed 's/^/   changed while already stale: /'
+  fi
   head -30 "$tmp/head.diff" | sed 's/^/   /'
   err "  config/chart is what manifests-config.yaml consumes (sourcePath: config/chart)."
   err "  Nothing else regenerates it; run 'make helm' and commit the result."

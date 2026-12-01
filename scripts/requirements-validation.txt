@@ -1,4 +1,6 @@
-# Generated from the PyPI release metadata for PyYAML 6.0.2.
+# Hash-pinned PyYAML for the validation scripts. This lockfile is committed on
+# purpose: pip's --require-hashes mode needs it, and every CI job then installs
+# the same verified artifact.
 # Install with: python3 -m pip install --require-hashes -r scripts/requirements-validation.txt
 PyYAML==6.0.2 \
     --hash=sha256:ec031d5d2feb36d1d1a24380e4db6d43695f3748343d99434e6f5f9156aaa2ed \

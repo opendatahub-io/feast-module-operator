@@ -45,7 +45,7 @@ env:
   SIM_KUSTOMIZE_VERSION: '5.8.1'
   SIM_HELM_VERSION: '4.2.0'
   SIM_KUBECONFORM_VERSION: '0.7.0'
-  SIM_KUBERNETES_VERSION: '1.31.0'
+  SIM_KUBERNETES_VERSION: '1.37.0'
   SIM_KIND_VERSION: '0.31.0'
   # SHA-256 of the linux-amd64 release archives for the versions above, taken
   # from each project's published checksum file. A download that does not match
@@ -262,6 +262,8 @@ jobs:
             --require-hashes -r scripts/requirements-validation.txt
 
       - name: Validate kustomize builds, schemas, and RBAC subjects
+        env:
+          KUBERNETES_VERSION: ${{ env.SIM_KUBERNETES_VERSION }}
         run: |
           set -euo pipefail
           ./scripts/validate-build.sh manifests
