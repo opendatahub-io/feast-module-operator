@@ -88,6 +88,13 @@ finalizers must complete before the controller/RBAC can be removed. A user-owned
 application must be deleted by its owner and finish finalizing before controller
 removal can proceed; otherwise the module reports an actionable error instead of
 orphaning its finalizer. Application CRDs and the shared namespace are retained.
+
+A separate [draft CR-preserving removal protocol](docs/dch-capability-removal.md),
+paired with [DCH #563](https://github.com/opendatahub-io/data-connect-hub/pull/563),
+tracks replacing that user-application deletion requirement with an explicit
+cleanup acknowledgment. It is not implemented yet; the removal instructions
+above remain applicable until the coordinated controller changes are delivered.
+
 `FeastOperator` and DSC readiness reflect the DCH
 controller rollout, not application or database readiness. Check the
 `DataConnectService` status for application health; the module acknowledges a
