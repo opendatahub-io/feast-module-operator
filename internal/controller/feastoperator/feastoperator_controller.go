@@ -96,11 +96,13 @@ import (
 
 // The module observes DCH applications during removal, but does not reconcile
 // them. The DCH controller retains its application and Secret permissions on
-// its own service account. Installing the DCH controller role requires bind
-// and escalate on that exact generated role; do not copy its workload API
-// permissions into the module manager role.
+// its own service account. Installing its runtime role requires bind/escalate
+// on that exact generated role. The DCH admin/editor/viewer roles are also
+// bundled for users, so grant escalate only on those exact generated roles;
+// do not copy their workload API permissions into the module manager role.
 // +kubebuilder:rbac:groups=dataconnecthub.opendatahub.io,resources=dataconnectservices,verbs=get;list
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=dc-controller-manager-role,verbs=bind;escalate
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=dc-controller-dataconnecthub-admin-role;dc-controller-dataconnecthub-editor-role;dc-controller-dataconnecthub-viewer-role,verbs=escalate
 
 func NewReconciler(
 	ctx context.Context,

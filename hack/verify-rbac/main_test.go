@@ -55,9 +55,18 @@ func TestDCHPermissionsStayOnControllerServiceAccount(t *testing.T) {
 			require.True(t, permissionCovered(granted, permission{
 				APIGroup: "rbac.authorization.k8s.io", Resource: "clusterroles", Verb: "escalate", ResourceName: "dc-controller-manager-role",
 			}), "module manager must escalate only the DCH controller role it installs")
+			for _, name := range []string{"dc-controller-dataconnecthub-admin-role", "dc-controller-dataconnecthub-editor-role", "dc-controller-dataconnecthub-viewer-role"} {
+				require.True(t, permissionCovered(granted, permission{
+					APIGroup: "rbac.authorization.k8s.io", Resource: "clusterroles", Verb: "escalate", ResourceName: name,
+				}), "module manager must escalate the bundled DCH user role it installs: %s", name)
+				require.False(t, permissionCovered(granted, permission{
+					APIGroup: "rbac.authorization.k8s.io", Resource: "clusterroles", Verb: "bind", ResourceName: name,
+				}), "module manager must not bind the bundled DCH user role: %s", name)
+			}
+			allowedEscalations := []string{"dc-controller-manager-role", "dc-controller-dataconnecthub-admin-role", "dc-controller-dataconnecthub-editor-role", "dc-controller-dataconnecthub-viewer-role"}
 			for p := range granted {
 				if p.APIGroup == "rbac.authorization.k8s.io" && p.Resource == "clusterroles" && p.Verb == "escalate" {
-					require.Equal(t, "dc-controller-manager-role", p.ResourceName, "escalate must stay limited to the DCH controller role")
+					require.Contains(t, allowedEscalations, p.ResourceName, "escalate must stay limited to the named DCH roles")
 				}
 			}
 		})

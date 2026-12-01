@@ -328,6 +328,16 @@ rules:
 - apiGroups:
   - rbac.authorization.k8s.io
   resourceNames:
+  - dc-controller-dataconnecthub-admin-role
+  - dc-controller-dataconnecthub-editor-role
+  - dc-controller-dataconnecthub-viewer-role
+  resources:
+  - clusterroles
+  verbs:
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
   - dc-controller-manager-role
   resources:
   - clusterroles
