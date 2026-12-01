@@ -60,9 +60,9 @@ type CapabilitiesSpec struct {
 	// namespace provisioning. The namespace is always rhoai-data-registry.
 	DataRegistry CapabilitySpec `json:"dataRegistry"`
 
-	// DataConnectHub controls installation of dc-controller and its managed
-	// DataConnectService. Omission means Removed, independently of the other
-	// capabilities and process-level Feature Store / Data Registry defaults.
+	// DataConnectHub controls installation of dc-controller and its CRDs. Users
+	// create and own DataConnectService application CRs. Omission means Removed,
+	// independently of the other capabilities and process-level Feature Store / Data Registry defaults.
 	// +optional
 	DataConnectHub *DataConnectHubCapabilitySpec `json:"dataConnectHub,omitempty"`
 }
