@@ -128,11 +128,10 @@ get-manifests: ## Download component manifests.
 	bash ./hack/scripts/get-dch-manifests.sh
 
 .PHONY: verify-rbac
-verify-rbac: manifests ## Verify module operator RBAC covers all operand permissions and chart is in sync.
+verify-rbac: manifests ## Verify module operator RBAC and DCH delegation boundaries.
 	@go run ./hack/verify-rbac config/rbac/role.yaml config/manifests/feastoperator/rbac/role.yaml \
 		config/chart/templates/rbac.authorization.k8s.io_v1_clusterrole.yaml opendatahub-feast-manager-role
-	@go run ./hack/verify-rbac -require-data-registry-namespace=false config/rbac/role.yaml \
-		config/manifests/dataconnecthub/rbac/role.yaml
+	@go test ./hack/verify-rbac
 
 ##@ Build
 

@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -108,6 +109,11 @@ func TestDataConnectHubCapabilitySchema(t *testing.T) {
 		{"unsupported state", `{"managementState":"Unmanaged"}`, false},
 		{"missing state", `{}`, false},
 		{"gateway requires namespace", `{"managementState":"Managed","gateway":{"name":"gateway"}}`, false},
+		{"gateway name rejects underscore", `{"managementState":"Managed","gateway":{"name":"bad_gateway","namespace":"ingress"}}`, false},
+		{"gateway name rejects empty label", `{"managementState":"Managed","gateway":{"name":"gateway..internal","namespace":"ingress"}}`, false},
+		{"gateway name rejects oversized label", `{"managementState":"Managed","gateway":{"name":"` + strings.Repeat("a", 64) + `","namespace":"ingress"}}`, false},
+		{"gateway namespace rejects underscore", `{"managementState":"Managed","gateway":{"name":"gateway","namespace":"bad_namespace"}}`, false},
+		{"gateway accepts DNS subdomain", `{"managementState":"Managed","gateway":{"name":"gateway.internal.example","namespace":"ingress-system"}}`, true},
 		{"empty audience", `{"managementState":"Managed","tokenReviewAudiences":[""]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

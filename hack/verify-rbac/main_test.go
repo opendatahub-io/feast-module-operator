@@ -8,7 +8,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 )
 
-func TestDCHPermissionsInSourceAndChart(t *testing.T) {
+func TestDCHPermissionsStayOnControllerServiceAccount(t *testing.T) {
 	root := filepath.Join("..", "..")
 	module, err := loadClusterRole(filepath.Join(root, "config", "rbac", "role.yaml"))
 	require.NoError(t, err)
@@ -17,18 +17,53 @@ func TestDCHPermissionsInSourceAndChart(t *testing.T) {
 	require.NoError(t, err)
 	controller, err := loadClusterRole(filepath.Join(root, "config", "manifests", "dataconnecthub", "rbac", "role.yaml"))
 	require.NoError(t, err)
-	for name, role := range map[string]*rbacv1.ClusterRole{"source": module, "chart": chart, "controller bundle": controller} {
+	for name, role := range map[string]*rbacv1.ClusterRole{"source": module, "chart": chart} {
 		t.Run(name, func(t *testing.T) {
 			granted := extractPermissions(role)
-			for _, verb := range []string{"create", "delete"} {
+			for _, verb := range []string{"get", "list"} {
 				require.True(t, permissionCovered(granted, permission{
-					APIGroup: "dataconnecthub.opendatahub.io", Resource: "initdataconnectiontypes", Verb: verb,
-				}), "DCH initialization and uninstall permissions must be present in source, chart and controller bundle: %s", verb)
+					APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: verb,
+				}), "the module must be able to observe DCH cleanup obligations: %s", verb)
+			}
+			require.False(t, permissionCovered(granted, permission{
+				APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "watch",
+			}), "module removal polls DCH cleanup and does not watch application CRs")
+			for _, resource := range []string{"secrets", "dataconnectservices"} {
+				for _, verb := range []string{"create", "delete", "patch", "update"} {
+					apiGroup := ""
+					if resource == "dataconnectservices" {
+						apiGroup = "dataconnecthub.opendatahub.io"
+					}
+					require.False(t, permissionCovered(granted, permission{
+						APIGroup: apiGroup, Resource: resource, Verb: verb,
+					}), "module manager must not mutate %s: %s", resource, verb)
+				}
+			}
+			for _, verb := range []string{"create", "patch"} {
+				require.False(t, permissionCovered(granted, permission{
+					APIGroup: "events.k8s.io", Resource: "events", Verb: verb,
+				}), "DCH warning Event permissions belong to the DCH controller service account")
+			}
+			for _, resource := range []string{"dataconnectservices/finalizers", "dataconnectservices/status"} {
+				require.False(t, permissionCovered(granted, permission{
+					APIGroup: "dataconnecthub.opendatahub.io", Resource: resource, Verb: "update",
+				}), "module manager must not mutate %s", resource)
+			}
+			require.True(t, permissionCovered(granted, permission{
+				APIGroup: "rbac.authorization.k8s.io", Resource: "clusterroles", Verb: "bind", ResourceName: "dc-controller-manager-role",
+			}), "module manager must bind only the DCH controller role it installs")
+			require.True(t, permissionCovered(granted, permission{
+				APIGroup: "rbac.authorization.k8s.io", Resource: "clusterroles", Verb: "escalate", ResourceName: "dc-controller-manager-role",
+			}), "module manager must escalate only the DCH controller role it installs")
+			for p := range granted {
+				if p.APIGroup == "rbac.authorization.k8s.io" && p.Resource == "clusterroles" && p.Verb == "escalate" {
+					require.Equal(t, "dc-controller-manager-role", p.ResourceName, "escalate must stay limited to the DCH controller role")
+				}
 			}
 		})
 	}
-	// Keep the existing module's named-bind regression separate from the
-	// controller's requirements; upstream DCH removed its explicit bind grants.
+	// Keep the module's existing named-bind regression separate from DCH's
+	// controller permissions; upstream DCH removed its explicit bind grants.
 	for _, role := range []*rbacv1.ClusterRole{module, chart} {
 		granted := extractPermissions(role)
 		for _, name := range []string{"dch-flight-service-secret-access", "dch-read", "dch-read-write", "dch-rest-service-secret-access"} {
@@ -41,6 +76,19 @@ func TestDCHPermissionsInSourceAndChart(t *testing.T) {
 				require.NotEmpty(t, p.ResourceName, "bind grants must remain limited to named roles")
 			}
 		}
+	}
+
+	controllerPerms := extractPermissions(controller)
+	for _, permission := range []permission{
+		{APIGroup: "", Resource: "secrets", Verb: "create"},
+		{APIGroup: "", Resource: "secrets", Verb: "update"},
+		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "create"},
+		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "delete"},
+		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices/finalizers", Verb: "update"},
+		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "initdataconnectiontypes", Verb: "create"},
+		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "initdataconnectiontypes", Verb: "delete"},
+	} {
+		require.True(t, permissionCovered(controllerPerms, permission), "DCH controller RBAC must retain %s", permission.String())
 	}
 }
 
@@ -71,29 +119,5 @@ func TestPermissionCoveredResourceNames(t *testing.T) {
 			}
 			require.Equal(t, tc.want, covered)
 		})
-	}
-}
-
-// DCH #505 added warning Events for tenant-onboarding conflicts. This is
-// required when refreshing the DCH dependency even without namespace changes.
-func TestModuleCanDelegateDCHTenantWarningEvents(t *testing.T) {
-	root := filepath.Join("..", "..")
-	module, err := loadClusterRole(filepath.Join(root, "config", "rbac", "role.yaml"))
-	require.NoError(t, err)
-	chart, err := loadClusterRoleByName(filepath.Join(root, "config", "chart", "templates",
-		"rbac.authorization.k8s.io_v1_clusterrole.yaml"), "opendatahub-feast-manager-role")
-	require.NoError(t, err)
-	for _, role := range []*rbacv1.ClusterRole{module, chart} {
-		granted := extractPermissions(role)
-		for _, verb := range []string{"create", "patch"} {
-			require.True(t, permissionCovered(granted, permission{
-				APIGroup: "events.k8s.io", Resource: "events", Verb: verb,
-			}), "source and chart must be able to grant DCH tenant warning Events")
-		}
-		for _, verb := range []string{"get", "list", "watch", "update", "delete"} {
-			require.False(t, permissionCovered(granted, permission{
-				APIGroup: "events.k8s.io", Resource: "events", Verb: verb,
-			}), "event permissions must remain limited to create and patch")
-		}
 	}
 }
