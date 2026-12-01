@@ -82,14 +82,25 @@ func TestDCHPermissionsStayOnControllerServiceAccount(t *testing.T) {
 	for _, permission := range []permission{
 		{APIGroup: "", Resource: "secrets", Verb: "create"},
 		{APIGroup: "", Resource: "secrets", Verb: "update"},
-		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "create"},
-		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "delete"},
+		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "get"},
+		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "list"},
+		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "watch"},
+		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "update"},
+		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices/status", Verb: "update"},
 		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices/finalizers", Verb: "update"},
 		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "initdataconnectiontypes", Verb: "create"},
 		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "initdataconnectiontypes", Verb: "delete"},
 	} {
 		require.True(t, permissionCovered(controllerPerms, permission), "DCH controller RBAC must retain %s", permission.String())
 	}
+	for _, verb := range []string{"create", "patch", "delete"} {
+		require.False(t, permissionCovered(controllerPerms, permission{
+			APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: verb,
+		}), "DCH controller RBAC must not grant unused %s on DataConnectService", verb)
+	}
+	require.False(t, permissionCovered(controllerPerms, permission{
+		APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices/status", Verb: "patch",
+	}), "DCH controller updates status without patch permission")
 }
 
 func TestPermissionCoveredResourceNames(t *testing.T) {
