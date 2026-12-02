@@ -89,7 +89,7 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
 
-      - name: Refresh bundled manifests and verify RBAC
+      - name: Verify pinned manifest sources and RBAC
         env:
           # Same workflow file is synced to the downstream repo; pick the
           # manifest source per hosting: odh for midstream (opendatahub-io),
@@ -97,13 +97,17 @@ jobs:
           ODH_PLATFORM_TYPE: ${{ github.repository_owner == 'red-hat-data-services' && 'rhoai' || 'odh' }}
         run: |
           make get-manifests
+          # Fetch independently of cached markers/content hashes and local overrides.
+          # The diff fails if a committed CRD/bundle does not match its source pin.
+          DCH_SOURCE_DIR= FORCE_GET_MANIFESTS=true make get-dch-manifests
+          git diff --exit-code -- config/manifests/dataconnecthub
           make verify-rbac
 
       - name: Check for uncommitted changes
         run: |
           if [ -n "$(git status --porcelain)" ]; then
             echo "::error::Bundled manifests or RBAC are out of date. Run the following locally, commit the result, and push again:"
-            echo "::error::  make get-manifests"
+            echo "::error::  make get-all-manifests"
             echo "::error::  make verify-rbac"
             git status --porcelain
             git diff

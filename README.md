@@ -16,6 +16,129 @@ The ODH Operator:
 2. Creates a `FeastOperator` CR with platform configuration (e.g. OIDC settings)
 3. This operator reconciles the CR and deploys the feast-operator workload
 
+### Data Connect Hub capability
+
+The same Data module can also install `dc-controller` and its CRDs, but does not
+create a `DataConnectService` application CR. DCH is a sibling capability of Feature Store
+and Data Registry; it does not introduce another Platform module or module CR.
+
+```yaml
+spec:
+  capabilities:
+    featureStore:
+      managementState: Removed
+    dataRegistry:
+      managementState: Removed
+    dataConnectHub:
+      managementState: Managed
+      namespace: odh-dch-infra
+      gateway:
+        name: odh-gateway
+        namespace: opendatahub
+      tokenReviewAudiences:
+        - https://kubernetes.default.svc
+```
+
+The platform projects the real Gateway and service-account audiences; the values
+above are illustrative. Omitting `dataConnectHub` leaves DCH disabled, including
+for legacy module CRs. Existing unconditional Feast operator installation remains
+unchanged when DCH is the only managed capability.
+
+After enabling the capability, create a `DataConnectService` in the configured
+infrastructure namespace when an application is needed. For example:
+
+```yaml
+apiVersion: dataconnecthub.opendatahub.io/v1alpha1
+kind: DataConnectService
+metadata:
+  name: my-dataconnectservice
+  namespace: odh-dch-infra
+spec: {}
+```
+
+On RHOAI use `redhat-dch-infra` instead, or the configured namespace override.
+The application CR and its spec are user-owned; the module never adopts or edits it.
+
+An administrator must provision PostgreSQL and `dch-database-config` (containing
+`secret-config.toml`) in the DCH infrastructure namespace. This module does not create
+the database or its credentials. Missing prerequisites keep the application
+`DataConnectService` not ready, but do not block Data module or DSC readiness.
+
+The default infrastructure namespace is `odh-dch-infra` on ODH and
+`redhat-dch-infra` on RHOAI. `namespace` overrides it. The DCH CR,
+application ConfigMap, REST and Flight use this namespace; dc-controller stays in
+the platform applications namespace. Its HTTPRoute also stays there, authorized
+by per-Service ReferenceGrants in the infrastructure namespace.
+
+Existing installations are not silently moved. Migrate their database/credentials
+and application CR explicitly when changing namespaces. Removal finds and deletes
+module-owned legacy CRs even in the old namespace; user-owned CRs are never
+deleted. Infrastructure namespaces and their user-owned data are retained.
+
+The module forwards `platformVersion` from `odh-data-config` into the owned
+`opendatahub-dataconnecthub-config` application adapter. Gateway and audience
+defaults are projected into this ConfigMap, which the DCH controller reads for
+applications in that namespace. Explicit application spec values take precedence.
+Application sizing, tracing, and connector overrides remain entirely user-owned.
+Existing unowned ConfigMaps and controller resources cause an ownership conflict
+rather than being silently adopted; user-owned application CRs are allowed.
+
+On DCH removal, the module writes explicit `capability.managementState: Removed`
+intent and a fresh cleanup-request annotation to its DCH ConfigMap. DCH explicitly
+removes application operands and access grants, preserves user application CRs
+and credentials, drops its application finalizers, and acknowledges that request.
+The module then stops dc-controller with foreground deletion before deleting the
+configuration and allowing GC to remove controller RBAC. Keeping the Removed
+configuration until all controller pods stop prevents accidental reprovisioning.
+The same handshake runs during module deletion. Application CRDs and infrastructure
+namespaces are retained. An older/unavailable controller or cleanup failure keeps
+the controller/configuration/RBAC in place; there is no automatic timeout that
+could orphan finalizers. This protocol requires the matching controller from
+[DCH #562](https://github.com/opendatahub-io/data-connect-hub/pull/562); a missing
+finalizer or an old acknowledgment is not interpreted as cleanup success.
+`FeastOperator` and DSC readiness reflect the DCH
+controller rollout, not application or database readiness. Check the
+`DataConnectService` status for application health; the module acknowledges a
+platform upgrade after its controllers roll out without waiting for the
+application to become Ready.
+
+`make get-manifests` fetches only the pinned Feast controller bundle, preserving
+Feast-only workflows without requiring DCH source access. Use
+`make get-dch-manifests` for DCH only, or `make get-all-manifests` for builds that
+bundle both controllers. Set `DCH_SOURCE_DIR` to a local DCH checkout to test local
+controller manifests. CI clears that override, forces a fresh DCH fetch and checks
+the entire bundle against Git, including CRDs, to detect a stale or mismatched copy.
+The platform must supply controller, REST, Flight, and proxy `RELATED_IMAGE_*`
+values; enabled DCH fails closed if any is absent rather than using an upstream
+image accidentally in a downstream/disconnected installation.
+
+### DCH RBAC ownership
+
+The module installs DCH's controller ClusterRole/binding and DCS admin/editor/viewer
+helper roles, following the existing Feast controller and FeatureStore helper-role
+installation pattern. Administrators choose which users receive the DCS helper
+roles; those roles are not bound to dc-controller. DCH's separate tenant REST/Flight
+roles are unchanged.
+
+Kubernetes requires the installer to hold the permissions being granted, or have
+explicit delegation permissions. The module uses exact-name `bind`/`escalate` for
+`dc-controller-manager-role` and exact-name `escalate` for the three DCS helper roles,
+instead of copying DCH's Secret and application-mutation permissions into its own
+role. The module manager retains Secret `get/list/watch` and DCS `get/list`, with
+no direct Secret or DCS write permissions. We can look into further RBAC refinements
+post-Technology Preview, if feasible.
+
+Data Registry follows the next layer of this pattern: the Feast controller, not
+the module directly, creates its application roles such as
+`feast-data-registry-admin`, `feast-data-registry-editor` and
+`feast-data-registry-viewer`. The existing module RBAC covers the Feast operand's
+permissions rather than using the same explicit DCH escalation grants.
+
+The upstream DCH manifest pin includes DCH #562's RBAC and memory fixes. The
+downstream pin remains a separate delivery gate until those changes are accepted
+in the downstream release branch; upstream PR commits are not substituted into the
+downstream fetch path.
+
 ## Development
 ## Tesing CI pipeline
 ### Prerequisites
