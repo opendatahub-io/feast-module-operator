@@ -273,6 +273,9 @@ func TestDCHBundleRendering(t *testing.T) {
 		var deployment appsv1.Deployment
 		require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &deployment))
 		container := deployment.Spec.Template.Spec.Containers[0]
+		require.Equal(t, "128Mi", container.Resources.Requests.Memory().String())
+		require.Equal(t, "256Mi", container.Resources.Limits.Memory().String())
+		require.Contains(t, container.Env, corev1.EnvVar{Name: "GOMEMLIMIT", Value: "192MiB"})
 		require.Equal(t, "mirror.example/"+dchImageNames[0]+"@sha256:0123456789abcdef", container.Image)
 		for _, name := range dchImageNames[1:] {
 			found := false
@@ -286,6 +289,47 @@ func TestDCHBundleRendering(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, controllers)
+}
+
+func TestDCHBundleInstallsControllerAndUserRoles(t *testing.T) {
+	for _, platform := range []string{"OpenDataHub", "OpenShift AI Self-Managed", "XKS"} {
+		t.Run(platform, func(t *testing.T) {
+			m, rr := newDCHTestRequest(t, true)
+			m.cfg.PlatformType = platform
+			setDCHTestImages(t)
+			roles := map[string]bool{
+				"dc-controller-manager-role":               false,
+				"dc-controller-dataconnecthub-admin-role":  false,
+				"dc-controller-dataconnecthub-editor-role": false,
+				"dc-controller-dataconnecthub-viewer-role": false,
+			}
+			require.NoError(t, m.renderDataConnectHub(t.Context(), rr))
+			foundControllerBinding := false
+			for i := range rr.Resources {
+				obj := &rr.Resources[i]
+				if obj.GetKind() == "ClusterRole" {
+					if _, expected := roles[obj.GetName()]; expected {
+						roles[obj.GetName()] = true
+						require.True(t, ownedByDataModule(obj, rr.Instance.(*componentApi.FeastOperator)))
+					}
+				}
+				if obj.GetKind() == "ClusterRoleBinding" {
+					roleName, _, err := unstructured.NestedString(obj.Object, "roleRef", "name")
+					require.NoError(t, err)
+					if obj.GetName() == "dc-controller-manager-rolebinding" {
+						foundControllerBinding = true
+						require.Equal(t, "dc-controller-manager-role", roleName)
+					} else {
+						require.NotContains(t, roles, roleName, "DCS helper roles must not be bound to controller service accounts")
+					}
+				}
+			}
+			require.True(t, foundControllerBinding)
+			for name, found := range roles {
+				require.True(t, found, "module must install %s", name)
+			}
+		})
+	}
 }
 
 func TestDCHMissingImagesFailsClosed(t *testing.T) {

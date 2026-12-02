@@ -108,6 +108,33 @@ The platform must supply controller, REST, Flight, and proxy `RELATED_IMAGE_*`
 values; enabled DCH fails closed if any is absent rather than using an upstream
 image accidentally in a downstream/disconnected installation.
 
+### DCH RBAC ownership
+
+The module installs DCH's controller ClusterRole/binding and DCS admin/editor/viewer
+helper roles, following the existing Feast controller and FeatureStore helper-role
+installation pattern. Administrators choose which users receive the DCS helper
+roles; those roles are not bound to dc-controller. DCH's separate tenant REST/Flight
+roles are unchanged.
+
+Kubernetes requires the installer to hold the permissions being granted, or have
+explicit delegation permissions. The module uses exact-name `bind`/`escalate` for
+`dc-controller-manager-role` and exact-name `escalate` for the three DCS helper roles,
+instead of copying DCH's Secret and application-mutation permissions into its own
+role. The module manager retains Secret `get/list/watch` and DCS `get/list`, with
+no direct Secret or DCS write permissions. We can look into further RBAC refinements
+post-Technology Preview, if feasible.
+
+Data Registry follows the next layer of this pattern: the Feast controller, not
+the module directly, creates its application roles such as
+`feast-data-registry-admin`, `feast-data-registry-editor` and
+`feast-data-registry-viewer`. The existing module RBAC covers the Feast operand's
+permissions rather than using the same explicit DCH escalation grants.
+
+The upstream DCH manifest pin includes DCH #562's RBAC and memory fixes. The
+downstream pin remains a separate delivery gate until those changes are accepted
+in the downstream release branch; upstream PR commits are not substituted into the
+downstream fetch path.
+
 ## Development
 ## Tesing CI pipeline
 ### Prerequisites
