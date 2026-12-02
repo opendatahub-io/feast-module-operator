@@ -123,9 +123,15 @@ lint-fix: ## Run golangci-lint linter and perform fixes.
 	$(GOLANGCI_LINT) run --fix
 
 .PHONY: get-manifests
-get-manifests: ## Download component manifests.
+get-manifests: ## Download Feast manifests only.
 	./hack/scripts/get-manifests.sh
+
+.PHONY: get-dch-manifests
+get-dch-manifests: ## Download DCH manifests only.
 	bash ./hack/scripts/get-dch-manifests.sh
+
+.PHONY: get-all-manifests
+get-all-manifests: get-manifests get-dch-manifests ## Download both Feast and DCH manifests.
 
 .PHONY: verify-rbac
 verify-rbac: manifests ## Verify module operator RBAC and DCH delegation boundaries.
@@ -165,9 +171,9 @@ build-bin: ## Build manager binary only (for Containerfile; run container-prep o
 .PHONY: container-prep
 container-prep: manifests generate ## On host: regenerate code and fetch manifests before container-build.
 	@if [ "$(SKIP_GET_MANIFESTS)" = "1" ] || { [ -f config/manifests/feastoperator/manager/manager.yaml ] && [ -f config/manifests/dataconnecthub/manager/manager.yaml ]; }; then \
-		echo "Skipping get-manifests (bundled manifests present or SKIP_GET_MANIFESTS=1)"; \
+		echo "Skipping get-all-manifests (bundled manifests present or SKIP_GET_MANIFESTS=1)"; \
 	else \
-		$(MAKE) get-manifests; \
+		$(MAKE) get-all-manifests; \
 	fi
 
 .PHONY: run

@@ -58,6 +58,7 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 	moduleUID := ct.module.UID
 	g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ct.workloadDeploy), ct.workloadDeploy)).To(Succeed())
 	feastUID := ct.workloadDeploy.UID
+	feastImage := ct.workloadDeploy.Spec.Template.Spec.Containers[0].Image
 
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "dch-lifecycle-"}}
 	g.Expect(k8sClient.Create(ctx, namespace)).To(Succeed())
@@ -124,7 +125,8 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 				DataRegistry: componentsv1alpha1.CapabilitySpec{ManagementState: componentsv1alpha1.CapabilityManaged},
 			}
 		}
-		ct.module.Spec.Capabilities.FeatureStore = componentsv1alpha1.CapabilitySpec{ManagementState: componentsv1alpha1.CapabilityManaged}
+		ct.module.Spec.Capabilities.FeatureStore = componentsv1alpha1.CapabilitySpec{ManagementState: componentsv1alpha1.CapabilityRemoved}
+		ct.module.Spec.Capabilities.DataRegistry = componentsv1alpha1.CapabilitySpec{ManagementState: componentsv1alpha1.CapabilityRemoved}
 		ct.module.Spec.Capabilities.DataConnectHub = &componentsv1alpha1.DataConnectHubCapabilitySpec{
 			CapabilitySpec: componentsv1alpha1.CapabilitySpec{ManagementState: componentsv1alpha1.CapabilityManaged},
 			Namespace:      namespace.Name,
@@ -135,6 +137,49 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 		}
 		return k8sClient.Update(ctx, ct.module)
 	})).To(Succeed())
+	t.Run("DCH-only capability still reconciles the Feast workload", func(t *testing.T) {
+		g := NewWithT(t)
+		g.Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ct.module), ct.module)).To(Succeed())
+			g.Expect(ct.module.Spec.Capabilities.FeatureStore.ManagementState).To(Equal(componentsv1alpha1.CapabilityRemoved))
+			g.Expect(ct.module.Spec.Capabilities.DataRegistry.ManagementState).To(Equal(componentsv1alpha1.CapabilityRemoved))
+			g.Expect(ct.module.Spec.DataConnectHubEnabled()).To(BeTrue())
+			g.Expect(ct.module.Status.ObservedGeneration).To(Equal(ct.module.Generation))
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ct.workloadDeploy), ct.workloadDeploy)).To(Succeed())
+			g.Expect(ct.workloadDeploy.UID).To(Equal(feastUID), "the existing Feast operator must be preserved")
+			g.Expect(ct.workloadDeploy.Spec.Template.Spec.Containers[0].Image).To(Equal(feastImage), "the running reconciler must repair Feast workload drift")
+			owner := metav1.GetControllerOf(ct.workloadDeploy)
+			g.Expect(owner).NotTo(BeNil())
+			g.Expect(owner.UID).To(Equal(moduleUID))
+			capabilities := &corev1.ConfigMap{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: capabilitiesConfigMapName, Namespace: support.IntegrationTestNamespace()}, capabilities)).To(Succeed())
+			g.Expect(capabilities.Data).To(HaveKeyWithValue("featureStoreEnabled", "false"))
+			g.Expect(capabilities.Data).To(HaveKeyWithValue("dataRegistryEnabled", "false"))
+			controller := &appsv1.Deployment{}
+			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "dc-controller-manager", Namespace: support.IntegrationTestNamespace()}, controller)).To(Succeed())
+			controllerOwner := metav1.GetControllerOf(controller)
+			g.Expect(controllerOwner).NotTo(BeNil())
+			g.Expect(controllerOwner.UID).To(Equal(moduleUID))
+		}).WithTimeout(timeout).WithPolling(interval).Should(Succeed())
+		// Drift only after the DCH-only generation has been reconciled. Repair
+		// under the previous mixed-capability state must not satisfy this test.
+		g.Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ct.workloadDeploy), ct.workloadDeploy); err != nil {
+				return err
+			}
+			ct.workloadDeploy.Spec.Template.Spec.Containers[0].Image = "example.invalid/feast:must-be-reconciled"
+			return k8sClient.Update(ctx, ct.workloadDeploy)
+		})).To(Succeed())
+		g.Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ct.module), ct.module)).To(Succeed())
+			g.Expect(ct.module.Spec.Capabilities.FeatureStore.ManagementState).To(Equal(componentsv1alpha1.CapabilityRemoved))
+			g.Expect(ct.module.Spec.Capabilities.DataRegistry.ManagementState).To(Equal(componentsv1alpha1.CapabilityRemoved))
+			g.Expect(ct.module.Spec.DataConnectHubEnabled()).To(BeTrue())
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ct.workloadDeploy), ct.workloadDeploy)).To(Succeed())
+			g.Expect(ct.workloadDeploy.UID).To(Equal(feastUID))
+			g.Expect(ct.workloadDeploy.Spec.Template.Spec.Containers[0].Image).To(Equal(feastImage), "the running reconciler must repair Feast workload drift")
+		}).WithTimeout(timeout).WithPolling(interval).Should(Succeed())
+	})
 	g.Eventually(func(g Gomega) {
 		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(config), config)).To(Succeed())
 		g.Expect(config.Data).To(HaveKeyWithValue("gateway.name", gatewayName))
@@ -146,6 +191,15 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(application), application.DeepCopy())
 		return k8serr.IsNotFound(err)
 	}).WithTimeout(10*time.Second).WithPolling(interval).Should(BeTrue(), "the module must not create an application")
+	// Preserve the existing removal test's mixed-capability baseline below.
+	g.Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ct.module), ct.module); err != nil {
+			return err
+		}
+		ct.module.Spec.Capabilities.FeatureStore.ManagementState = componentsv1alpha1.CapabilityManaged
+		ct.module.Spec.Capabilities.DataRegistry.ManagementState = componentsv1alpha1.CapabilityManaged
+		return k8sClient.Update(ctx, ct.module)
+	})).To(Succeed())
 	// A user-owned application must survive capability removal with its spec,
 	// UID, and unrelated finalizers intact.
 	application.Object["spec"] = map[string]any{"restService": map[string]any{"replicas": int64(2)}}

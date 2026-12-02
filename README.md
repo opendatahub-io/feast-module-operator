@@ -102,8 +102,12 @@ controller rollout, not application or database readiness. Check the
 platform upgrade after its controllers roll out without waiting for the
 application to become Ready.
 
-`make get-manifests` fetches both controller bundles at pinned revisions. Set
-`DCH_SOURCE_DIR` to a local DCH checkout to test local controller manifests.
+`make get-manifests` fetches only the pinned Feast controller bundle, preserving
+Feast-only workflows without requiring DCH source access. Use
+`make get-dch-manifests` for DCH only, or `make get-all-manifests` for builds that
+bundle both controllers. Set `DCH_SOURCE_DIR` to a local DCH checkout to test local
+controller manifests. CI clears that override, forces a fresh DCH fetch and checks
+the entire bundle against Git, including CRDs, to detect a stale or mismatched copy.
 The platform must supply controller, REST, Flight, and proxy `RELATED_IMAGE_*`
 values; enabled DCH fails closed if any is absent rather than using an upstream
 image accidentally in a downstream/disconnected installation.

@@ -1,12 +1,34 @@
 package main
 
 import (
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	rbacv1 "k8s.io/api/rbac/v1"
 )
+
+func TestManifestFetchTargets(t *testing.T) {
+	for _, tc := range []struct {
+		target     string
+		feast, dch bool
+	}{
+		{target: "get-manifests", feast: true},
+		{target: "get-dch-manifests", dch: true},
+		{target: "get-all-manifests", feast: true, dch: true},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "make", "--no-print-directory", "--dry-run", tc.target)
+			cmd.Dir = filepath.Join("..", "..")
+			output, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", output)
+			require.Equal(t, tc.feast, strings.Contains(string(output), "./hack/scripts/get-manifests.sh"), "%s", output)
+			require.Equal(t, tc.dch, strings.Contains(string(output), "./hack/scripts/get-dch-manifests.sh"), "%s", output)
+		})
+	}
+}
 
 func TestDCHPermissionsStayOnControllerServiceAccount(t *testing.T) {
 	root := filepath.Join("..", "..")

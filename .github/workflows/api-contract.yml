@@ -47,7 +47,9 @@ jobs:
       #   (group feast.dev, owned by opendatahub-io/feast), bundled here for deployment
       # - config/manifests/dataconnecthub/crd/bases/*.yaml: pinned DCH application
       #   CRDs, checked canonically by opendatahub-io/data-connect-hub's API
-      #   contract workflow. This repository checks the FeastOperator module API.
+      #   contract workflow. CI's Verify Bundled Manifests & RBAC job independently
+      #   fetches the DCH source pin and diffs the entire bundle, including CRDs.
+      #   This repository checks the FeastOperator module API here.
       crd-exclude-globs: >-
         config/chart/crds/*.yaml
         config/manifests/feastoperator/crd/bases/*.yaml
