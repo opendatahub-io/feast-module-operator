@@ -112,7 +112,11 @@ func TestDCHPermissionsStayOnControllerServiceAccount(t *testing.T) {
 	controllerPerms := extractPermissions(controller)
 	for _, permission := range []permission{
 		{APIGroup: "", Resource: "secrets", Verb: "create"},
-		{APIGroup: "", Resource: "secrets", Verb: "update"},
+		{APIGroup: "", Resource: "secrets", Verb: "delete"},
+		{APIGroup: "", Resource: "secrets", Verb: "get"},
+		{APIGroup: "", Resource: "secrets", Verb: "list"},
+		{APIGroup: "", Resource: "secrets", Verb: "patch"},
+		{APIGroup: "", Resource: "secrets", Verb: "watch"},
 		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "get"},
 		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "list"},
 		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "watch"},
@@ -124,6 +128,9 @@ func TestDCHPermissionsStayOnControllerServiceAccount(t *testing.T) {
 	} {
 		require.True(t, permissionCovered(controllerPerms, permission), "DCH controller RBAC must retain %s", permission.String())
 	}
+	require.False(t, permissionCovered(controllerPerms, permission{
+		APIGroup: "", Resource: "secrets", Verb: "update",
+	}), "DCH controller must not have unused secret update permission")
 	for _, verb := range []string{"create", "patch", "delete"} {
 		require.False(t, permissionCovered(controllerPerms, permission{
 			APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: verb,
