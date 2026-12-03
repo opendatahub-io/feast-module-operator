@@ -1,0 +1,52 @@
+name: Tier 1 - kube-linter
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kube-linter:
+    # Keep the check name tied to the profile alone: the default name
+    # would include every matrix value, so toggling fail-on-findings
+    # would rename the check and break required-check configuration.
+    name: kube-linter (${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    strategy:
+      # Every profile reports its own status; one failure does not cancel
+      # the others. Each entry sets fail-on-findings explicitly; an
+      # advisory profile sets it to false, and its findings then warn
+      # instead of failing the job (operational errors still fail).
+      fail-fast: false
+      matrix:
+        include:
+          - profile: chart
+            fail-on-findings: true
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      KUBE_LINTER_FAIL_ON_FINDINGS: "${{ matrix.fail-on-findings }}"
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # actions/setup-go v6.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.5'
+      - name: Lint manifests
+        id: lint
+        env:
+          KUBE_LINTER_SARIF_DIR: ${{ runner.temp }}/kube-linter
+        run: make lint-manifests/${{ matrix.profile }}
+      - name: Upload kube-linter SARIF
+        if: ${{ !cancelled() && steps.lint.outputs.sarif-ready == 'true' }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ runner.temp }}/kube-linter
