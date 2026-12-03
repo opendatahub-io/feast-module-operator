@@ -8,11 +8,11 @@ SOURCE_PATH="dc-controller/config"
 case "${ODH_PLATFORM_TYPE:-odh}" in
     odh | OpenDataHub)
         REPO="https://github.com/opendatahub-io/data-connect-hub"
-        REVISION="e3e50acf083eb8935efaff5cee731f94800de37f"
+        REVISION="dfa80d80109b5f2ee77ec7922c3a87229680f2b0"
         ;;
     rhoai | managed-rhoai)
         REPO="https://github.com/red-hat-data-services/data-connect-hub"
-        REVISION="ce24a3e62fb8f7e06eb168720dbea17967c95073"
+        REVISION="dfa80d80109b5f2ee77ec7922c3a87229680f2b0"
         ;;
     *)
         echo "Unsupported ODH_PLATFORM_TYPE: ${ODH_PLATFORM_TYPE}" >&2
