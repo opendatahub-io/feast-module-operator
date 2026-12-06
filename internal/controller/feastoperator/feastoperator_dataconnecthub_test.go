@@ -273,9 +273,10 @@ func TestDCHBundleRendering(t *testing.T) {
 		var deployment appsv1.Deployment
 		require.NoError(t, runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &deployment))
 		container := deployment.Spec.Template.Spec.Containers[0]
-		require.Equal(t, "128Mi", container.Resources.Requests.Memory().String())
-		require.Equal(t, "256Mi", container.Resources.Limits.Memory().String())
-		require.Contains(t, container.Env, corev1.EnvVar{Name: "GOMEMLIMIT", Value: "192MiB"})
+		require.Contains(t, container.Env, corev1.EnvVar{Name: "CONTROLLER_SERVICE_ACCOUNT", Value: deployment.Spec.Template.Spec.ServiceAccountName})
+		require.Equal(t, "256Mi", container.Resources.Requests.Memory().String())
+		require.Equal(t, "1Gi", container.Resources.Limits.Memory().String())
+		require.Contains(t, container.Env, corev1.EnvVar{Name: "GOMEMLIMIT", Value: "768MiB"})
 		require.Equal(t, "mirror.example/"+dchImageNames[0]+"@sha256:0123456789abcdef", container.Image)
 		for _, name := range dchImageNames[1:] {
 			found := false
