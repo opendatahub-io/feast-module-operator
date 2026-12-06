@@ -8,10 +8,11 @@ SOURCE_PATH="dc-controller/config"
 case "${ODH_PLATFORM_TYPE:-odh}" in
     odh | OpenDataHub)
         REPO="https://github.com/opendatahub-io/data-connect-hub"
-        REVISION="dfa80d80109b5f2ee77ec7922c3a87229680f2b0"
+        REVISION="02ef0ef9b89c795d8317274889f60d14a83a8d5a"
         ;;
     rhoai | managed-rhoai)
         REPO="https://github.com/red-hat-data-services/data-connect-hub"
+        # Pending DCH #589 downstream sync; align with the ODH pin before merge.
         REVISION="dfa80d80109b5f2ee77ec7922c3a87229680f2b0"
         ;;
     *)
