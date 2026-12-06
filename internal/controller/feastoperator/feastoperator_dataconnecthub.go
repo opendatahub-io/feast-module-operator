@@ -73,6 +73,14 @@ func (m *Module) dchReader(rr *odhtypes.ReconciliationRequest) client.Reader {
 	return rr.Client
 }
 
+// The configuration may remain in a previously selected custom namespace, so
+// look it up across namespaces without fetching unrelated ConfigMaps.
+func (m *Module) listDCHConfigs(ctx context.Context, rr *odhtypes.ReconciliationRequest) (corev1.ConfigMapList, error) {
+	var configs corev1.ConfigMapList
+	err := m.dchReader(rr).List(ctx, &configs, client.MatchingFields{"metadata.name": dchConfigName})
+	return configs, err
+}
+
 func (m *Module) dchNamespace(owner *componentApi.FeastOperator) string {
 	if owner.Spec.Capabilities != nil && owner.Spec.Capabilities.DataConnectHub != nil && owner.Spec.Capabilities.DataConnectHub.Namespace != "" {
 		return owner.Spec.Capabilities.DataConnectHub.Namespace
@@ -305,8 +313,8 @@ func (m *Module) deleteDCHService(ctx context.Context, rr *odhtypes.Reconciliati
 }
 
 func (m *Module) deleteDCHConfig(ctx context.Context, rr *odhtypes.ReconciliationRequest) error {
-	var configs corev1.ConfigMapList
-	if err := m.dchReader(rr).List(ctx, &configs); err != nil {
+	configs, err := m.listDCHConfigs(ctx, rr)
+	if err != nil {
 		return fmt.Errorf("listing DCH configuration for cleanup: %w", err)
 	}
 	for i := range configs.Items {
