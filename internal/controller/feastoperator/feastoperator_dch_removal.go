@@ -49,7 +49,7 @@ const (
 // timeout that could orphan application finalizers or leave serving pods alive.
 func (m *Module) reconcileDCHRemoval(ctx context.Context, rr *odhtypes.ReconciliationRequest) (bool, error) {
 	var configs corev1.ConfigMapList
-	if err := m.dchReader(rr).List(ctx, &configs); err != nil {
+	if err := m.dchReader(rr).List(ctx, &configs, client.MatchingFields{"metadata.name": dchConfigName}); err != nil {
 		return false, fmt.Errorf("listing DCH cleanup configuration: %w", err)
 	}
 	var services unstructured.UnstructuredList

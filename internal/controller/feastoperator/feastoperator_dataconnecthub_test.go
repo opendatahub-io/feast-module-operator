@@ -74,7 +74,10 @@ func newDCHTestRequest(t *testing.T, enabled bool) (*Module, *odhtypes.Reconcili
 			CapabilitySpec: componentApi.CapabilitySpec{ManagementState: state},
 		},
 	}
-	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(owner, &corev1.ConfigMap{
+	cli := fake.NewClientBuilder().WithScheme(scheme).
+		WithIndex(&corev1.ConfigMap{}, "metadata.name", func(obj client.Object) []string {
+			return []string{obj.GetName()}
+		}).WithObjects(owner, &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: PlatformConfigCMName, Namespace: dchTestNamespace},
 		Data:       map[string]string{PlatformVersionKey: dchTestVersion},
 	}).Build()
@@ -96,7 +99,10 @@ func newDCHTestRequest(t *testing.T, enabled bool) (*Module, *odhtypes.Reconcili
 
 func TestDCHDisabledWithoutInstalledAPI(t *testing.T) {
 	m, rr := newDCHTestRequest(t, false)
-	m.reader = fake.NewClientBuilder().WithScheme(rr.Client.Scheme()).WithInterceptorFuncs(interceptor.Funcs{
+	m.reader = fake.NewClientBuilder().WithScheme(rr.Client.Scheme()).
+		WithIndex(&corev1.ConfigMap{}, "metadata.name", func(obj client.Object) []string {
+			return []string{obj.GetName()}
+		}).WithInterceptorFuncs(interceptor.Funcs{
 		Get: func(ctx context.Context, cli client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 			if _, ok := obj.(*unstructured.Unstructured); ok {
 				return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: dchServiceGVK.Group, Kind: dchServiceGVK.Kind}}

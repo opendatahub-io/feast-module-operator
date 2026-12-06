@@ -17,15 +17,55 @@ limitations under the License.
 package feastoperator
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
+
+type dchConfigListReader struct {
+	client.Reader
+	fieldSelector string
+}
+
+func (r *dchConfigListReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*corev1.ConfigMapList); ok {
+		listOpts := (&client.ListOptions{}).ApplyOptions(opts)
+		if listOpts.FieldSelector != nil {
+			r.fieldSelector = listOpts.FieldSelector.String()
+		}
+	}
+	return r.Reader.List(ctx, list, opts...)
+}
+
+func TestDCHCleanupScopesConfigMapLookup(t *testing.T) {
+	m, rr := newDCHTestRequest(t, false)
+	config := newDCHCleanupConfig(t, rr)
+	for i := range 256 {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name:      fmt.Sprintf("unrelated-config-%03d", i),
+			Namespace: fmt.Sprintf("unrelated-ns-%03d", i),
+		}}
+		require.NoError(t, rr.Client.Create(t.Context(), cm))
+	}
+
+	reader := &dchConfigListReader{Reader: rr.Client}
+	m.reader = reader
+
+	pending, err := m.deleteDCHService(t.Context(), rr)
+	require.NoError(t, err)
+	require.True(t, pending)
+	require.Equal(t, fields.OneTermEqualSelector("metadata.name", dchConfigName).String(), reader.fieldSelector)
+	require.NoError(t, rr.Client.Get(t.Context(), client.ObjectKeyFromObject(config), config))
+	require.Equal(t, "Removed", config.Data[dchManagementStateKey])
+}
 
 func TestDCHCleanupRequiresCurrentAcknowledgmentEvenWithoutApplications(t *testing.T) {
 	m, rr := newDCHTestRequest(t, false)
