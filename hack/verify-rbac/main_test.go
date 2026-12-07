@@ -93,8 +93,7 @@ func TestDCHPermissionsStayOnControllerServiceAccount(t *testing.T) {
 			}
 		})
 	}
-	// Keep the module's existing named-bind regression separate from DCH's
-	// controller permissions; upstream DCH removed its explicit bind grants.
+	// Installing DCH must not expand the module's direct Secret permissions.
 	for _, role := range []*rbacv1.ClusterRole{module, chart} {
 		granted := extractPermissions(role)
 		for _, name := range []string{"dch-flight-service-secret-access", "dch-read", "dch-read-write", "dch-rest-service-secret-access"} {
@@ -110,9 +109,28 @@ func TestDCHPermissionsStayOnControllerServiceAccount(t *testing.T) {
 	}
 
 	controllerPerms := extractPermissions(controller)
+	for p := range controllerPerms {
+		if (p.APIGroup == "" || p.APIGroup == "*") && (p.Resource == "secrets" || p.Resource == "*") {
+			t.Errorf("DCH manager must not grant direct Secret access, including named grants: %s", p.String())
+		}
+		if (p.APIGroup == rbacv1.GroupName || p.APIGroup == "*") && (p.Verb == "bind" || p.Verb == "escalate" || p.Verb == "*") {
+			require.NotEqual(t, "*", p.Verb, "wildcard RBAC delegation is forbidden")
+			switch p.Resource {
+			case "roles":
+				require.Contains(t, []string{"dch-controller-migration", "dch-controller-infrastructure-secret-reader"}, p.ResourceName,
+					"namespace Role delegation must stay name-restricted")
+			case "clusterroles":
+				allowed := []string{"dch-rest-service-secret-access", "dch-flight-service-secret-access"}
+				if p.Verb == "escalate" {
+					allowed = append(allowed, "dch-secret-export")
+				}
+				require.Contains(t, allowed, p.ResourceName, "operand ClusterRole delegation must stay name-restricted")
+			default:
+				t.Errorf("unexpected DCH controller delegation: %s", p.String())
+			}
+		}
+	}
 	for _, permission := range []permission{
-		{APIGroup: "", Resource: "secrets", Verb: "create"},
-		{APIGroup: "", Resource: "secrets", Verb: "update"},
 		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "get"},
 		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "list"},
 		{APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: "watch"},
@@ -124,6 +142,31 @@ func TestDCHPermissionsStayOnControllerServiceAccount(t *testing.T) {
 	} {
 		require.True(t, permissionCovered(controllerPerms, permission), "DCH controller RBAC must retain %s", permission.String())
 	}
+	for _, verb := range []string{"get", "list", "watch", "create", "update", "patch", "delete"} {
+		require.False(t, permissionCovered(controllerPerms, permission{
+			APIGroup: "", Resource: "secrets", Verb: verb,
+		}), "DCH manager must not have cluster-bound Secret %s", verb)
+	}
+	for _, roleName := range []string{"dch-controller-migration", "dch-controller-infrastructure-secret-reader"} {
+		for _, verb := range []string{"bind", "escalate"} {
+			require.True(t, permissionCovered(controllerPerms, permission{
+				APIGroup: "rbac.authorization.k8s.io", Resource: "roles", Verb: verb, ResourceName: roleName,
+			}), "DCH must delegate only its named namespace Role %s: %s", roleName, verb)
+			require.False(t, permissionCovered(controllerPerms, permission{
+				APIGroup: "rbac.authorization.k8s.io", Resource: "roles", Verb: verb, ResourceName: "unrelated-role",
+			}), "DCH must not delegate unrelated namespace Roles")
+		}
+	}
+	for _, roleName := range []string{"dch-rest-service-secret-access", "dch-flight-service-secret-access"} {
+		for _, verb := range []string{"bind", "escalate"} {
+			require.True(t, permissionCovered(controllerPerms, permission{
+				APIGroup: rbacv1.GroupName, Resource: "clusterroles", Verb: verb, ResourceName: roleName,
+			}), "DCH must bootstrap its named operand ClusterRole %s: %s", roleName, verb)
+		}
+	}
+	require.True(t, permissionCovered(controllerPerms, permission{
+		APIGroup: rbacv1.GroupName, Resource: "clusterroles", Verb: "escalate", ResourceName: "dch-secret-export",
+	}), "DCH must bootstrap the Secret export operand role")
 	for _, verb := range []string{"create", "patch", "delete"} {
 		require.False(t, permissionCovered(controllerPerms, permission{
 			APIGroup: "dataconnecthub.opendatahub.io", Resource: "dataconnectservices", Verb: verb,
