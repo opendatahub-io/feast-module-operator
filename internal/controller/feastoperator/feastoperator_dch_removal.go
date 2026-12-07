@@ -21,7 +21,6 @@ import (
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -48,8 +47,8 @@ const (
 // An unavailable/incompatible controller fails closed; there is no automatic
 // timeout that could orphan application finalizers or leave serving pods alive.
 func (m *Module) reconcileDCHRemoval(ctx context.Context, rr *odhtypes.ReconciliationRequest) (bool, error) {
-	var configs corev1.ConfigMapList
-	if err := m.dchReader(rr).List(ctx, &configs); err != nil {
+	configs, err := m.listDCHConfigs(ctx, rr)
+	if err != nil {
 		return false, fmt.Errorf("listing DCH cleanup configuration: %w", err)
 	}
 	var services unstructured.UnstructuredList

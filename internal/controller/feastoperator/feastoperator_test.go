@@ -76,6 +76,13 @@ func newTestRR(obj *componentApi.FeastOperator) *odhtypes.ReconciliationRequest 
 	}
 }
 
+func newIndexedFakeClientBuilder(scheme *runtime.Scheme) *fake.ClientBuilder {
+	return fake.NewClientBuilder().WithScheme(scheme).
+		WithIndex(&corev1.ConfigMap{}, "metadata.name", func(obj client.Object) []string {
+			return []string{obj.GetName()}
+		})
+}
+
 func newTestFeastOperator() *componentApi.FeastOperator {
 	return &componentApi.FeastOperator{
 		ObjectMeta: metav1.ObjectMeta{
@@ -281,7 +288,7 @@ func TestCleanupClusterResourcesRunsWhenCapabilityAbsent(t *testing.T) {
 
 	feast := newTestFeastOperator()
 	// No spec.capabilities set — cleanup should proceed regardless of env defaults.
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(feast).Build()
+	cl := newIndexedFakeClientBuilder(scheme).WithObjects(feast).Build()
 
 	m := &Module{
 		cfg: &moduleconfig.Config{
@@ -329,7 +336,7 @@ func TestCleanupClusterResourcesRunsEvenWhenCapabilitiesManaged(t *testing.T) {
 			"user-label":                "preserved",
 		},
 	}}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(feast, cm, ns).Build()
+	cl := newIndexedFakeClientBuilder(scheme).WithObjects(feast, cm, ns).Build()
 
 	m := &Module{
 		cfg: &moduleconfig.Config{
@@ -391,7 +398,7 @@ func TestCleanupClusterResourcesRunsWhenBothCapabilitiesRemoved(t *testing.T) {
 			},
 		},
 	}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(feast, cm, crb, cr).Build()
+	cl := newIndexedFakeClientBuilder(scheme).WithObjects(feast, cm, crb, cr).Build()
 
 	m := &Module{
 		cfg: &moduleconfig.Config{
@@ -453,7 +460,7 @@ func TestCleanupClusterResourcesWaitsForFeastOperatorRelease(t *testing.T) {
 			},
 		},
 	}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(feast, cm, crb).Build()
+	cl := newIndexedFakeClientBuilder(scheme).WithObjects(feast, cm, crb).Build()
 
 	m := &Module{
 		cfg: &moduleconfig.Config{
@@ -530,7 +537,7 @@ func TestCleanupClusterResourcesDisablesAlreadyTerminatingConfigMap(t *testing.T
 			capabilitiesKeyDataRegistryEnabled: "true",
 		},
 	}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(feast, cm).Build()
+	cl := newIndexedFakeClientBuilder(scheme).WithObjects(feast, cm).Build()
 
 	m := &Module{
 		cfg: &moduleconfig.Config{
@@ -597,7 +604,7 @@ func TestCleanupClusterResourcesTimesOutWaitingForFeastOperator(t *testing.T) {
 			DeletionTimestamp: &stale,
 		},
 	}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(feast, cm).Build()
+	cl := newIndexedFakeClientBuilder(scheme).WithObjects(feast, cm).Build()
 
 	recorder := events.NewFakeRecorder(1)
 	m := &Module{
