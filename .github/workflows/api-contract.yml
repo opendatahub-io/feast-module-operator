@@ -45,7 +45,7 @@ jobs:
         run: ./hack/scripts/verify-contract-baseline.sh odh
 
   baseline-in-sync-rhoai:
-    name: Baseline matches ODH operator pin (rhoai)
+    name: Baseline matches RHOAI operator pin (rhoai)
     runs-on: ubuntu-24.04
     if: github.repository == 'red-hat-data-services/feast-module-operator'
     timeout-minutes: 5
