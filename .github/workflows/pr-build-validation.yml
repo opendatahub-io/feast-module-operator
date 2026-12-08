@@ -20,6 +20,9 @@ name: PR Build Validation
 #      subjects, and the operator crash-loops on startup
 #      (RHOAIENG-100514, RHOAIENG-100515: Data module NotReady; DSC never Ready).
 #
+# This workflow is specific to opendatahub-io/feast-module-operator. Downstream
+# repositories inherit the file, so every run there short-circuits to a skip.
+#
 # Skip with "[skip konflux-sim]" in the PR title or the "skip-konflux-sim" label.
 
 on:
@@ -74,6 +77,7 @@ jobs:
       - name: Evaluate skip condition
         id: check
         env:
+          REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
@@ -87,7 +91,11 @@ jobs:
           # example); the hermetic preflight builds ./... and would see it.
           RELEVANT='^(api/|cmd/|internal/|pkg/|config/|hack/|test/e2e/|test/support/|Containerfile|Makefile|go\.(mod|sum)|\.dockerignore|\.tekton/|scripts/(validate-build(_test)?\.sh|pr-validation-summary(_test)?\.sh|manifest_contract(_test)?\.py|requirements-validation\.txt)|\.github/workflows/pr-build-validation\.yml|.*\.go$)'
 
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+          if [ "$REPO" != "opendatahub-io/feast-module-operator" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "reason=workflow is scoped to opendatahub-io/feast-module-operator" >> "$GITHUB_OUTPUT"
+            echo "ℹ️  Validation skipped: ${REPO} is not opendatahub-io/feast-module-operator"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
             echo "reason=manual dispatch" >> "$GITHUB_OUTPUT"
           elif [[ "$PR_TITLE" == *"[skip konflux-sim]"* ]]; then
