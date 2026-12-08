@@ -158,9 +158,10 @@ RHOAIENG-100515 (Data module NotReady, DSC never Ready) and RHOAIENG-99631
 - **Cross-repository drift.** The image here is consumed by
   `opendatahub-operator` through `manifests-config.yaml`. A change in this
   repository that requires a consumer update is not visible from here.
-- **Downstream fork sync.** The `red-hat-data-services` fork is synced
-  separately; this workflow only compares the chart against the sources in this
-  repository.
+- **Downstream fork sync.** The workflow only runs in
+  `opendatahub-io/feast-module-operator`. The `red-hat-data-services` fork
+  inherits the file, but every run there short-circuits to a skip because the
+  PipelineRun and image sources are repository-specific.
 - **Reconcile behaviour beyond what the suite asserts.** RHOAIENG-101993 (the
   reconciler crashing with `is not a WithReleases` after an
   `odh-platform-utilities` bump) is covered by `operator-e2e-odh` above.
