@@ -17,6 +17,7 @@ RUN go mod download
 
 # Copy only the source and build inputs needed for the binary and manifests.
 COPY Makefile Makefile
+COPY hack/lint-manifests.mk hack/lint-manifests.mk
 COPY api/ api/
 COPY cmd/ cmd/
 COPY internal/ internal/

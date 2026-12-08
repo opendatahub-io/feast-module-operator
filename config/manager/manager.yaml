@@ -66,6 +66,13 @@ spec:
           capabilities:
             drop:
             - "ALL"
+        resources:
+          limits:
+            cpu: 100m
+            memory: 256Mi
+          requests:
+            cpu: 10m
+            memory: 64Mi
         volumeMounts:
         - name: manifests
           mountPath: /opt/manifests
