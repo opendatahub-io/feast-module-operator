@@ -39,7 +39,7 @@ case "${platform_type}" in
     odh | OpenDataHub)
         echo "Downloading manifests for ODH"
         REPO_URL="https://github.com/opendatahub-io/feast"
-        COMMIT_SHA="62c063cd3d8efa4d74e0d98f05f90e16d9fb120a"
+        COMMIT_SHA="301edfe43e20cc79187afe001e3a91b33faafcab"
         ;;
     rhoai | managed-rhoai)
         echo "Downloading manifests for RHOAI"
