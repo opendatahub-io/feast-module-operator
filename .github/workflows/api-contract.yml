@@ -12,7 +12,7 @@ name: API contract
 # Baseline: 24e0bb8b1d543a7111cfbc0b91ad4535a543334e, the commit of this repository
 # that opendatahub-io/opendatahub-operator ships: manifests-config.yaml on its main
 # branch pins it as `main@24e0bb8b...` (checked on 2026-12-08; verified by the
-# baseline-in-sync job in this workflow). Moving the baseline
+# baseline-in-sync-odh job in this workflow). Moving the baseline
 # needs approval from someone other than the author of the change.
 #
 # There is no .rhoai/contracts.yaml: this repository has no OpenAPI documents, so
@@ -27,23 +27,33 @@ permissions:
 
 jobs:
   # The baseline only protects compatibility if it is the commit our consumer
-  # actually ships. This job fails when the baseline-refs commit differs from
+  # actually ships. These jobs fail when the baseline-refs commit differs from
   # the commit of this repository that opendatahub-operator pins on its main
   # branch (manifests-config.yaml, consumed by its `make get-manifests`).
-  # When the operator moves its pin, update baseline-refs below (all jobs,
-  # plus the provenance comments) in the same PR.
-  baseline-in-sync:
-    name: Baseline matches ODH operator pin
+  # Each hosting repo runs its own check: odh here in midstream, rhoai in the
+  # downstream sync of this file. When the operator moves a pin, update
+  # baseline-refs below (all jobs, plus the provenance comments) in the same PR.
+  baseline-in-sync-odh:
+    name: Baseline matches ODH operator pin (odh)
     runs-on: ubuntu-24.04
-    # This workflow file is synced to the downstream repo, whose baseline
-    # tracks a downstream ref; only run the midstream comparison here.
     if: github.repository == 'opendatahub-io/feast-module-operator'
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compare baseline-refs with opendatahub-operator pin
-        run: ./hack/scripts/verify-contract-baseline.sh
+      - name: Compare baseline-refs with opendatahub-operator odh pin
+        run: ./hack/scripts/verify-contract-baseline.sh odh
+
+  baseline-in-sync-rhoai:
+    name: Baseline matches ODH operator pin (rhoai)
+    runs-on: ubuntu-24.04
+    if: github.repository == 'red-hat-data-services/feast-module-operator'
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare baseline-refs with opendatahub-operator rhoai pin
+        run: ./hack/scripts/verify-contract-baseline.sh rhoai
 
   crd-contract:
     uses: red-hat-data-services/api-contract-tests/.github/workflows/provider-crd-check.yml@latest
