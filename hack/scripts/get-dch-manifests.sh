@@ -12,8 +12,7 @@ case "${ODH_PLATFORM_TYPE:-odh}" in
         ;;
     rhoai | managed-rhoai)
         REPO="https://github.com/red-hat-data-services/data-connect-hub"
-        # Pending DCH #589 downstream sync; align with the ODH pin before merge.
-        REVISION="dfa80d80109b5f2ee77ec7922c3a87229680f2b0"
+        REVISION="cd84e923f3124282b72b303116888e6c222b5c2e"
         ;;
     *)
         echo "Unsupported ODH_PLATFORM_TYPE: ${ODH_PLATFORM_TYPE}" >&2
