@@ -39,12 +39,13 @@ case "${platform_type}" in
     odh | OpenDataHub)
         echo "Downloading manifests for ODH"
         REPO_URL="https://github.com/opendatahub-io/feast"
-        COMMIT_SHA="301edfe43e20cc79187afe001e3a91b33faafcab"
+        COMMIT_SHA="4bf1a487d4298bc3fc97eff7c39f213be063f634"
         ;;
     rhoai | managed-rhoai)
         echo "Downloading manifests for RHOAI"
         REPO_URL="https://github.com/red-hat-data-services/feast"
-        COMMIT_SHA="5443a74549772023bd6bc397f2d50bfa5fc08b92"
+        # Same feast tip as ODH (opendatahub-io/feast@4bf1a487 is on RHDS main).
+        COMMIT_SHA="4bf1a487d4298bc3fc97eff7c39f213be063f634"
         ;;
     *)
         echo "invalid ODH_PLATFORM_TYPE '${platform_type}' (expected odh, OpenDataHub, rhoai, or managed-rhoai)" >&2
