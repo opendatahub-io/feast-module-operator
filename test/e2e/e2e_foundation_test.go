@@ -117,11 +117,11 @@ func (ft *foundationTests) testOperatorConfigMap(t *testing.T) {
 	// The chart deploys the operator config ConfigMap under the well-known
 	// platform name (odh-data-config) so the platform operator can merge
 	// its managed keys into it. A fresh chart install leaves platformVersion
-	// unset. On a live OpenShift AI cluster the Platform already owns the
-	// ConfigMap and publishes the key; that value is platform-managed.
+	// unset. On a live OpenShift AI cluster Platform or PlatformModule owns
+	// the ConfigMap and publishes the key; that value is platform-managed.
 	g.Eventually(k.Get(ft.operatorCfgMap)).WithContext(ctx).WithTimeout(timeout).WithPolling(interval).Should(And(
 		jq.Match(`.metadata.name == "%s"`, feastoperatorcontroller.PlatformConfigCMName),
-		jq.Match(`(.data."%s" == null) or ((.metadata.ownerReferences // []) | map(select(.kind == "Platform")) | length > 0)`, moduleconfig.KeyPlatformVersion),
+		jq.Match(`(.data."%s" == null) or ((.metadata.ownerReferences // []) | map(select(.kind == "Platform" or .kind == "PlatformModule")) | length > 0)`, moduleconfig.KeyPlatformVersion),
 	))
 }
 
@@ -332,9 +332,9 @@ func (ft *foundationTests) testReleaseStatus(t *testing.T) {
 	}, platformCM)).To(Succeed())
 
 	// A live OpenShift AI cluster already publishes platformVersion through
-	// the Platform that owns odh-data-config, and that owner reverts a
-	// client update. A chart-only install has no such owner, so emulate the
-	// platform handshake with a fixed version.
+	// Platform or PlatformModule ownership of odh-data-config, and that
+	// owner reverts a client update. A chart-only install has no such
+	// owner, so emulate the platform handshake with a fixed version.
 	expectedVersion := e2ePlatformVersion
 	if configMapOwnedByPlatform(platformCM) {
 		expectedVersion = platformCM.Data[feastoperatorcontroller.PlatformVersionKey]
@@ -357,7 +357,9 @@ func (ft *foundationTests) testReleaseStatus(t *testing.T) {
 
 func configMapOwnedByPlatform(cm *corev1.ConfigMap) bool {
 	for _, ref := range cm.GetOwnerReferences() {
-		if ref.Kind == "Platform" {
+		// RHOAI 3.7+ publishes odh-data-config via PlatformModule; older
+		// layouts and some Kind/Platform-mode installs still use Platform.
+		if ref.Kind == "Platform" || ref.Kind == "PlatformModule" {
 			return true
 		}
 	}
