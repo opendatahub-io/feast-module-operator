@@ -39,7 +39,7 @@ jobs:
     if: github.repository == 'opendatahub-io/feast-module-operator'
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Compare baseline-refs with opendatahub-operator odh pin
         run: ./hack/scripts/verify-contract-baseline.sh odh
@@ -50,7 +50,7 @@ jobs:
     if: github.repository == 'red-hat-data-services/feast-module-operator'
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Compare baseline-refs with opendatahub-operator rhoai pin
         run: ./hack/scripts/verify-contract-baseline.sh rhoai
@@ -80,6 +80,7 @@ jobs:
       crd-exclude-globs: >-
         config/chart/crds/*.yaml
         config/manifests/feastoperator/crd/bases/*.yaml
+        config/manifests/dataconnecthub/crd/bases/*.yaml
       baseline-refs: 24e0bb8b1d543a7111cfbc0b91ad4535a543334e  # pinned by opendatahub-operator main on 2026-12-08
       yq-version: "4.45.1"
       mode: enforce

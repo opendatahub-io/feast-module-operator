@@ -62,14 +62,14 @@ manifests_config="$(curl -sfL --retry 3 "${MANIFESTS_CONFIG_URL}")" || fail "cou
 # Extract the ${platform} pin for this repository from opendatahub-operator's
 # manifests-config.yaml: the 40-char SHA in `ref: <branch-or-tag>@<sha>`
 # directly following our `repo:` line.
-pinned="$(printf '%s\n' "${manifests_config}" | awk -v repo="repo: ${THIS_REPO}" '
+pinned="$(awk -v repo="repo: ${THIS_REPO}" '
     $0 ~ repo { in_block = 1; next }
     in_block && /ref:/ {
         sub(/^[[:space:]]*ref:[[:space:]]*/, "")
         n = split($0, parts, "@")
         if (n == 2 && parts[2] ~ /^[0-9a-f]{40}$/) { print parts[2]; exit }
     }
-')"
+' <<< "${manifests_config}")"
 
 [[ -n "${pinned}" ]] || fail "no ${platform} pin for ${THIS_REPO} found in ${OPERATOR_REPO}@${OPERATOR_BRANCH} manifests-config.yaml"
 
