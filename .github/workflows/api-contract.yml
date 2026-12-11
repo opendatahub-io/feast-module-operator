@@ -9,12 +9,10 @@ name: API contract
 # https://github.com/red-hat-data-services/api-contract-tests/blob/main/docs/releasing.md
 # before changing the pin.
 #
-# Baseline: 785d2a41af8f3c7d514c0bb0ebe89861b7c13c05, the commit of this repository
+# Baseline: 24e0bb8b1d543a7111cfbc0b91ad4535a543334e, the commit of this repository
 # that opendatahub-io/opendatahub-operator ships: manifests-config.yaml on its main
-# branch pins it as `main@785d2a41...` (checked on 2026-11-16). That pin includes
-# the bug fixes made after the v3.6.0 code freeze; the v3.6.0 tag itself pins the
-# older 51114301... This repository has no release tags of its own.
-# Everything in the CRD at that commit must stay compatible. Moving the baseline
+# branch pins it as `main@24e0bb8b...` (checked on 2026-12-08; verified by the
+# baseline-in-sync-odh job in this workflow). Moving the baseline
 # needs approval from someone other than the author of the change.
 #
 # There is no .rhoai/contracts.yaml: this repository has no OpenAPI documents, so
@@ -28,12 +26,41 @@ permissions:
   contents: read
 
 jobs:
+  # The baseline only protects compatibility if it is the commit our consumer
+  # actually ships. These jobs fail when the baseline-refs commit differs from
+  # the commit of this repository that opendatahub-operator pins on its main
+  # branch (manifests-config.yaml, consumed by its `make get-manifests`).
+  # Each hosting repo runs its own check: odh here in midstream, rhoai in the
+  # downstream sync of this file. When the operator moves a pin, update
+  # baseline-refs below (all jobs, plus the provenance comments) in the same PR.
+  baseline-in-sync-odh:
+    name: Baseline matches ODH operator pin (odh)
+    runs-on: ubuntu-24.04
+    if: github.repository == 'opendatahub-io/feast-module-operator'
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Compare baseline-refs with opendatahub-operator odh pin
+        run: ./hack/scripts/verify-contract-baseline.sh odh
+
+  baseline-in-sync-rhoai:
+    name: Baseline matches RHOAI operator pin (rhoai)
+    runs-on: ubuntu-24.04
+    if: github.repository == 'red-hat-data-services/feast-module-operator'
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Compare baseline-refs with opendatahub-operator rhoai pin
+        run: ./hack/scripts/verify-contract-baseline.sh rhoai
+
   crd-contract:
     uses: red-hat-data-services/api-contract-tests/.github/workflows/provider-crd-check.yml@latest
     with:
       # The canonical CRD manifest (FeastOperator).
       crd-glob: config/crd/bases/*.yaml
-      baseline-refs: 785d2a41af8f3c7d514c0bb0ebe89861b7c13c05  # pinned by opendatahub-operator main on 2026-11-16
+      baseline-refs: 24e0bb8b1d543a7111cfbc0b91ad4535a543334e  # pinned by opendatahub-operator main on 2026-12-08
       mode: enforce
 
   api-contract-coverage:
@@ -54,6 +81,6 @@ jobs:
         config/chart/crds/*.yaml
         config/manifests/feastoperator/crd/bases/*.yaml
         config/manifests/dataconnecthub/crd/bases/*.yaml
-      baseline-refs: 785d2a41af8f3c7d514c0bb0ebe89861b7c13c05  # pinned by opendatahub-operator main on 2026-11-16
+      baseline-refs: 24e0bb8b1d543a7111cfbc0b91ad4535a543334e  # pinned by opendatahub-operator main on 2026-12-08
       yq-version: "4.45.1"
       mode: enforce
