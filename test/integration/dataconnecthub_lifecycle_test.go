@@ -141,6 +141,9 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 		g := NewWithT(t)
 		g.Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ct.module), ct.module)).To(Succeed())
+			// The cached read can still return the pre-update module, whose
+			// capabilities are nil. Retry instead of dereferencing nil.
+			g.Expect(ct.module.Spec.Capabilities).NotTo(BeNil())
 			g.Expect(ct.module.Spec.Capabilities.FeatureStore.ManagementState).To(Equal(componentsv1alpha1.CapabilityRemoved))
 			g.Expect(ct.module.Spec.Capabilities.DataRegistry.ManagementState).To(Equal(componentsv1alpha1.CapabilityRemoved))
 			g.Expect(ct.module.Spec.DataConnectHubEnabled()).To(BeTrue())
