@@ -74,13 +74,21 @@ test: manifests generate fmt vet ## Run unit tests.
 test-integration-run: ## Run integration tests only (cluster must be prepared).
 	INTEGRATION_TEST_NAMESPACE="$(INTEGRATION_TEST_NAMESPACE)" go test -count=1 -ldflags "$(LDFLAGS)" ./test/integration/ -tags=integration -v -timeout 5m -failfast
 
+# setup-e2e.sh is a no-op on OpenShift. Elsewhere (Kind) it creates the
+# service-ca stand-ins the rhoai overlay mounts. cleanup-integration deletes
+# every Secret and ConfigMap in the namespace, so it must run after that.
 .PHONY: test-integration-setup
 test-integration-setup: manifests generate ## Prepare the cluster for integration tests.
 	$(MAKE) cleanup-integration
 	$(MAKE) install
+	./hack/scripts/setup-e2e.sh "$(INTEGRATION_TEST_NAMESPACE)"
 
 .PHONY: test-integration
 test-integration: test-integration-setup test-integration-run ## Run integration tests (prepare cluster, then run tests). ODH_PLATFORM_TYPE=odh|rhoai|managed-rhoai
+
+.PHONY: test-integration-kind
+test-integration-kind: ## Run integration tests on a throwaway Kind cluster (needs kind, docker or podman). ODH_PLATFORM_TYPE=odh|rhoai
+	CONTAINER_TOOL="$(CONTAINER_TOOL)" ODH_PLATFORM_TYPE="$(or $(ODH_PLATFORM_TYPE),odh)" INTEGRATION_TEST_NAMESPACE="$(INTEGRATION_TEST_NAMESPACE)" ./hack/scripts/kind-integration.sh run
 
 .PHONY: test-e2e-run
 test-e2e-run: ## Run e2e tests only (operator must already be deployed).
