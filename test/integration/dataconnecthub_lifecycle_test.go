@@ -141,10 +141,24 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 		g := NewWithT(t)
 		g.Eventually(func(g Gomega) {
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ct.module), ct.module)).To(Succeed())
+			// The cached read can still return the pre-update module, whose
+			// capabilities are nil. Retry instead of dereferencing nil.
+			g.Expect(ct.module.Spec.Capabilities).NotTo(BeNil())
 			g.Expect(ct.module.Spec.Capabilities.FeatureStore.ManagementState).To(Equal(componentsv1alpha1.CapabilityRemoved))
 			g.Expect(ct.module.Spec.Capabilities.DataRegistry.ManagementState).To(Equal(componentsv1alpha1.CapabilityRemoved))
 			g.Expect(ct.module.Spec.DataConnectHubEnabled()).To(BeTrue())
-			g.Expect(ct.module.Status.ObservedGeneration).To(Equal(ct.module.Generation))
+			// status.observedGeneration advances only when the module is Ready,
+			// and the example.invalid DCH images keep DataConnectHubReady False
+			// by design. ProvisioningSucceeded records every completed reconcile.
+			provisioned := false
+			for _, condition := range ct.module.Status.Conditions {
+				if condition.Type == "ProvisioningSucceeded" {
+					g.Expect(condition.Status).To(Equal(metav1.ConditionTrue))
+					g.Expect(condition.ObservedGeneration).To(Equal(ct.module.Generation))
+					provisioned = true
+				}
+			}
+			g.Expect(provisioned).To(BeTrue(), "the module must report ProvisioningSucceeded")
 			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ct.workloadDeploy), ct.workloadDeploy)).To(Succeed())
 			g.Expect(ct.workloadDeploy.UID).To(Equal(feastUID), "the existing Feast operator must be preserved")
 			g.Expect(ct.workloadDeploy.Spec.Template.Spec.Containers[0].Image).To(Equal(feastImage), "the running reconciler must repair Feast workload drift")

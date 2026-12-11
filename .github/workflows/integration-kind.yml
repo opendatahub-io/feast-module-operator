@@ -1,0 +1,89 @@
+name: Integration Tests (Kind)
+
+# Runs the integration suite (test/integration, build tag `integration`) on a
+# throwaway Kind cluster. `make test` excludes that package, and the suite needs
+# a real API server and kubelet: it starts the controller manager in the test
+# process and waits for the operand Deployment to have ready pods.
+#
+# Pins, the local equivalent and the OpenShift-only cases:
+# docs/integration-tests-kind.md
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: integration-kind-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Prefixed so they cannot collide with Makefile variables.
+env:
+  IT_KIND_VERSION: '0.33.0'
+  # SHA-256 of kind-linux-amd64, from kind-linux-amd64.sha256sum on the release.
+  IT_KIND_SHA256: 'aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d'
+
+jobs:
+  integration:
+    name: Integration (Kind, ${{ matrix.platform }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Downstream repositories inherit this file, but their overlays can pin
+    # images a Kind node cannot pull without credentials.
+    if: github.repository == 'opendatahub-io/feast-module-operator'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [odh, rhoai]
+    env:
+      ODH_PLATFORM_TYPE: ${{ matrix.platform }}
+      KIND_INTEGRATION_CLUSTER: feast-it-${{ matrix.platform }}
+      GOTOOLCHAIN: local
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Caches the module download and build caches, keyed on go.sum.
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install kind
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/kind \
+            "https://github.com/kubernetes-sigs/kind/releases/download/v${IT_KIND_VERSION}/kind-linux-amd64"
+          printf '%s  %s\n' "$IT_KIND_SHA256" /tmp/kind | sha256sum --check --strict
+          sudo install -m 0755 /tmp/kind /usr/local/bin/kind
+          kind version
+
+      - name: Create Kind cluster
+        run: ./hack/scripts/kind-integration.sh up
+
+      - name: Run integration tests
+        run: ./hack/scripts/kind-integration.sh test
+
+      - name: Collect diagnostics
+        if: failure() || cancelled()
+        run: ./hack/scripts/kind-integration.sh diagnostics
+
+      - name: Upload diagnostics
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-kind-${{ matrix.platform }}-diagnostics
+          path: bin/kind-integration/artifacts
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Delete Kind cluster
+        if: always()
+        run: ./hack/scripts/kind-integration.sh down
