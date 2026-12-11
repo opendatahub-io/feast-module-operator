@@ -104,10 +104,12 @@ feast_overlay() {
   esac
 }
 
+overlay_param() {
+  sed -n "s/^$1=//p" "config/manifests/feastoperator/overlays/$(feast_overlay)/params.env"
+}
+
 operand_image() {
-  local params
-  params="config/manifests/feastoperator/overlays/$(feast_overlay)/params.env"
-  sed -n 's/^RELATED_IMAGE_FEAST_OPERATOR=//p' "$params"
+  overlay_param RELATED_IMAGE_FEAST_OPERATOR
 }
 
 check_prerequisites() {
@@ -177,21 +179,36 @@ cmd_up() {
   wait_crd_established servicemonitors.monitoring.coreos.com
   pass "ServiceMonitor CRD is established"
 
-  # Pull the operand image before the suite starts. Its readiness checks wait
-  # 90 seconds, and a cold pull on a shared runner should not use them up.
-  local image node nodes
+  # Pull images before the suite starts. Its readiness checks wait 90 seconds
+  # (3 minutes for the FeatureStore), and a cold pull on a shared runner should
+  # not use them up.
+  local images=() image node nodes
   image="$(operand_image)"
   if [ -z "$image" ]; then
     err "no RELATED_IMAGE_FEAST_OPERATOR in the $(feast_overlay) overlay params.env"
     exit 1
   fi
+  images+=("$image")
+  # TestNamespaceLabelAfterReconciliation creates a FeatureStore, which runs
+  # the feature-server image. It skips that step for upstream feast-dev
+  # operator builds, which never set the namespace label.
+  if [[ "$image" != quay.io/feastdev/* ]]; then
+    image="$(overlay_param RELATED_IMAGE_FEATURE_SERVER)"
+    if [ -z "$image" ]; then
+      err "no RELATED_IMAGE_FEATURE_SERVER in the $(feast_overlay) overlay params.env"
+      exit 1
+    fi
+    images+=("$image")
+  fi
   nodes="$(kind_cmd get nodes --name "$KIND_INTEGRATION_CLUSTER")"
-  info "Pre-pulling the operand image ${image}..."
-  while IFS= read -r node; do
-    [ -n "$node" ] || continue
-    "$CONTAINER_TOOL" exec "$node" crictl pull "$image" >/dev/null
-  done <<< "$nodes"
-  pass "operand image is present on every node"
+  for image in "${images[@]}"; do
+    info "Pre-pulling ${image}..."
+    while IFS= read -r node; do
+      [ -n "$node" ] || continue
+      "$CONTAINER_TOOL" exec "$node" crictl pull "$image" >/dev/null
+    done <<< "$nodes"
+  done
+  pass "test images are present on every node"
 }
 
 cmd_test() {

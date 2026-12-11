@@ -81,7 +81,9 @@ node image (Kubernetes 1.35). This job does not share that pin.
    Installs the ServiceMonitor CRD; the controller owns ServiceMonitors, so its
    cache cannot sync without it. Pre-pulls the operand image named in the
    selected overlay's `params.env`, so the suite's 90-second readiness waits do
-   not include a cold image pull.
+   not include a cold image pull. When the operand is not an upstream
+   `quay.io/feastdev` build (the `rhoai` overlay), it also pre-pulls
+   `RELATED_IMAGE_FEATURE_SERVER` for the namespace label test's FeatureStore.
 3. `test`: runs `make test-integration`. That target cleans up old resources,
    installs the module CRD (`make install`), creates the service-ca stand-ins
    (see below), and runs `go test -tags=integration ./test/integration/`.
@@ -117,7 +119,7 @@ The artifact `integration-kind-<platform>-diagnostics` holds:
 | `TestFeastOperator/capabilities`: capabilities ConfigMap, recreate after delete, data registry namespace | Full. |
 | `TestFeastOperator/capabilities/...DCH...`: Data Connect Hub lifecycle | Full. The test sets the DCH images to `example.invalid` on purpose, so DCH pods never run. This is the same on OpenShift. |
 | `TestNamespaceLabelAfterReconciliation`: workload ClusterRole can update namespaces | Full. |
-| `TestNamespaceLabelAfterReconciliation`: namespace gets `opendatahub.io/feast=true` | Known gap, see below. |
+| `TestNamespaceLabelAfterReconciliation`: namespace gets `opendatahub.io/feast=true` | Full on `rhoai`. Skipped on `odh`, see below. |
 
 ## OpenShift-only dependencies
 
@@ -141,17 +143,20 @@ The artifact `integration-kind-<platform>-diagnostics` holds:
   suite creates no Route.
 - **Metrics scraping.** ServiceMonitors are created, but nothing scrapes them.
 
-## Known gap: namespace label subtest
+## Namespace label subtest
 
 The Feast operator adds `opendatahub.io/feast=true` to a namespace only after a
-FeatureStore in that namespace reports Ready
-(`infra/feast-operator/internal/controller/featurestore_controller.go` in
-feast-dev/feast). The test creates no FeatureStore. On a clean cluster the
-label never appears, and the subtest fails after 90 seconds. On a long-lived
-cluster it passes only if an earlier FeatureStore already set the label.
+FeatureStore in that namespace reports Ready (`access.EnsureNamespaceLabel` in
+`infra/feast-operator/internal/controller/featurestore_controller.go`). The
+subtest creates a minimal FeatureStore (`feastProject` only) in the test
+namespace, waits up to 3 minutes for its `FeatureStore` condition to be True,
+then checks the label. It deletes the FeatureStore before the module is
+deleted, so the workload can release its finalizer.
 
-Fixing it means changing the test to create a FeatureStore and wait for it to be
-Ready. That also needs the feature-server image on the node.
+The label is an opendatahub-io/feast change. Upstream feast-dev builds never
+set it. The `odh` overlay defaults to `quay.io/feastdev/feast-operator`, so the
+subtest skips itself when the workload runs a `quay.io/feastdev/` image. With
+any other image, such as the `rhoai` overlay's opendatahub-io build, it runs.
 
 ## Runtime
 
