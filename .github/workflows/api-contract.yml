@@ -9,10 +9,10 @@ name: API contract
 # https://github.com/red-hat-data-services/api-contract-tests/blob/main/docs/releasing.md
 # before changing the pin.
 #
-# Baseline: 24e0bb8b1d543a7111cfbc0b91ad4535a543334e, the commit of this repository
-# that opendatahub-io/opendatahub-operator ships: manifests-config.yaml on its main
-# branch pins it as `main@24e0bb8b...` (checked on 2026-12-08; verified by the
-# baseline-in-sync-odh job in this workflow). Moving the baseline
+# Baseline: 06f927389d95418cdd2f1c75163f5f456bbd892b, the commit of this repository
+# that opendatahub-io/opendatahub-operator ships for RHOAI: manifests-config.yaml on
+# its main branch pins it as `rhoai-3.7-ea.1@06f92738...` (checked on 2026-12-14;
+# verified by the baseline-in-sync-rhoai job in this workflow). Moving the baseline
 # needs approval from someone other than the author of the change.
 #
 # There is no .rhoai/contracts.yaml: this repository has no OpenAPI documents, so
@@ -60,7 +60,7 @@ jobs:
     with:
       # The canonical CRD manifest (FeastOperator).
       crd-glob: config/crd/bases/*.yaml
-      baseline-refs: 24e0bb8b1d543a7111cfbc0b91ad4535a543334e  # pinned by opendatahub-operator main on 2026-12-08
+      baseline-refs: 06f927389d95418cdd2f1c75163f5f456bbd892b  # rhoai pin of opendatahub-operator main on 2026-12-14
       mode: enforce
 
   api-contract-coverage:
@@ -81,6 +81,6 @@ jobs:
         config/chart/crds/*.yaml
         config/manifests/feastoperator/crd/bases/*.yaml
         config/manifests/dataconnecthub/crd/bases/*.yaml
-      baseline-refs: 24e0bb8b1d543a7111cfbc0b91ad4535a543334e  # pinned by opendatahub-operator main on 2026-12-08
+      baseline-refs: 06f927389d95418cdd2f1c75163f5f456bbd892b  # rhoai pin of opendatahub-operator main on 2026-12-14
       yq-version: "4.45.1"
       mode: enforce
