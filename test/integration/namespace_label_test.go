@@ -93,22 +93,19 @@ func TestNamespaceLabelAfterReconciliation(t *testing.T) {
 		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(workload), workload)).To(Succeed())
 		image, err := support.ContainerImage(workload, "manager")
 		g.Expect(err).NotTo(HaveOccurred())
-		// The label is an opendatahub-io/feast change. Upstream feast-dev
-		// builds (the odh overlay default) never set it.
+		// Upstream feast-dev builds never set this label.
 		if strings.HasPrefix(image, upstreamFeastOperatorRepo) {
 			t.Skipf("%s is an upstream feast-dev build, which does not set the opendatahub.io/feast namespace label", image)
 		}
 
-		// The feast-operator workload adds opendatahub.io/feast=true to a
-		// namespace once a FeatureStore there reports Ready.
+		// The workload labels the namespace once a FeatureStore there is Ready.
 		featureStore := &unstructured.Unstructured{}
 		featureStore.SetGroupVersionKind(schema.GroupVersionKind{Group: "feast.dev", Version: "v1", Kind: "FeatureStore"})
 		featureStore.SetName("namespace-label-check")
 		featureStore.SetNamespace(testNamespace)
 		g.Expect(unstructured.SetNestedField(featureStore.Object, "namespace_label_check", "spec", "feastProject")).To(Succeed())
 		g.Expect(k8sClient.Create(ctx, featureStore)).To(Succeed())
-		// Runs before the module is deleted, while the workload can still
-		// release the FeatureStore finalizer.
+		// Runs before the module is deleted, so the workload can release the finalizer.
 		t.Cleanup(func() {
 			g := NewWithT(t)
 			g.Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, featureStore))).To(Succeed())

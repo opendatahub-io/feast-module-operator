@@ -1,12 +1,6 @@
 name: Integration Tests (Kind)
 
-# Runs the integration suite (test/integration, build tag `integration`) on a
-# throwaway Kind cluster. `make test` excludes that package, and the suite needs
-# a real API server and kubelet: it starts the controller manager in the test
-# process and waits for the operand Deployment to have ready pods.
-#
-# Pins, the local equivalent and the OpenShift-only cases:
-# docs/integration-tests-kind.md
+# Runs test/integration on a throwaway Kind cluster; see docs/integration-tests-kind.md.
 
 on:
   pull_request:
@@ -19,7 +13,6 @@ concurrency:
   group: integration-kind-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
-# Prefixed so they cannot collide with Makefile variables.
 env:
   IT_KIND_VERSION: '0.33.0'
   # SHA-256 of kind-linux-amd64, from kind-linux-amd64.sha256sum on the release.
@@ -30,8 +23,7 @@ jobs:
     name: Integration (Kind, ${{ matrix.platform }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # Downstream repositories inherit this file, but their overlays can pin
-    # images a Kind node cannot pull without credentials.
+    # Downstream overlays can pin images a Kind node cannot pull.
     if: github.repository == 'opendatahub-io/feast-module-operator'
     permissions:
       contents: read
@@ -49,7 +41,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Caches the module download and build caches, keyed on go.sum.
       - name: Set up Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

@@ -1,35 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Run the integration suite (test/integration, build tag `integration`) on a
-# throwaway Kind cluster.
-#
-# The suite starts the controller manager in the test process, so it needs a
-# real API server, and its readiness checks need a kubelet that runs the
-# operand pods. Kind provides both without shared cluster credentials.
-#
-# Usage:
-#   hack/scripts/kind-integration.sh up           # create and prepare the cluster
-#   hack/scripts/kind-integration.sh test         # make test-integration against it
-#   hack/scripts/kind-integration.sh diagnostics  # collect logs, events and status
-#   hack/scripts/kind-integration.sh down         # delete the cluster
-#   hack/scripts/kind-integration.sh run          # up + test; diagnostics on failure; always down
-#
-# Environment:
-#   ODH_PLATFORM_TYPE            odh | rhoai | managed-rhoai (default odh)
-#   INTEGRATION_TEST_NAMESPACE   Namespace the suite uses (default integration-test)
-#   CONTAINER_TOOL               docker or podman (default docker)
-#   KIND_BIN                     kind binary (default kind)
-#   KIND_INTEGRATION_CLUSTER     Kind cluster name (default feast-module-integration)
-#   KIND_INTEGRATION_NODE_IMAGE  Kind node image, pinned by digest
-#   KIND_INTEGRATION_DIR         Work directory: kubeconfig and artifacts
-#                                (default bin/kind-integration)
-#   KIND_INTEGRATION_ARTIFACTS   Where test output and diagnostics go
-#                                (default $KIND_INTEGRATION_DIR/artifacts)
-#   KIND_INTEGRATION_KEEP=1      `run` keeps the cluster after it finishes
-#
-# Versions are pinned here and in .github/workflows/integration-kind.yml.
-# docs/integration-tests-kind.md lists them and explains each choice.
+# Usage: kind-integration.sh <up|test|diagnostics|down|run>; see docs/integration-tests-kind.md.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -37,13 +9,11 @@ cd "$PROJECT_ROOT"
 
 MODE="${1:-}"
 
-# Kind v0.33.0 builds this image. Kubernetes 1.37 matches the k8s.io/client-go
-# minor version in go.mod. Bump both together, by reviewed change.
+# Built for kind v0.33.0; Kubernetes 1.37 matches client-go in go.mod.
 KIND_EXPECTED_VERSION="v0.33.0"
 KIND_INTEGRATION_NODE_IMAGE="${KIND_INTEGRATION_NODE_IMAGE:-kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5}"
 
-# Same pinned bundle as the e2e in scripts/validate-build.sh. The controller
-# owns ServiceMonitors, so its manager cannot sync its cache without this CRD.
+# The controller owns ServiceMonitors, so its cache needs this CRD.
 SERVICEMONITOR_CRDS_URL="${SERVICEMONITOR_CRDS_URL:-https://github.com/prometheus-operator/prometheus-operator/releases/download/v0.80.1/stripped-down-crds.yaml}"
 SERVICEMONITOR_CRDS_SHA256="${SERVICEMONITOR_CRDS_SHA256:-2948db44666044f0f5639649dc21b13bd403545562797c3a4d9bd76efab9e8dd}"
 
@@ -55,8 +25,7 @@ KIND_INTEGRATION_CLUSTER="${KIND_INTEGRATION_CLUSTER:-feast-module-integration}"
 KIND_INTEGRATION_DIR="${KIND_INTEGRATION_DIR:-${PROJECT_ROOT}/bin/kind-integration}"
 KIND_INTEGRATION_ARTIFACTS="${KIND_INTEGRATION_ARTIFACTS:-${KIND_INTEGRATION_DIR}/artifacts}"
 
-# Never read or change the caller's kubeconfig. Every kubectl, make and go test
-# call below talks to this cluster only.
+# Never touch the caller's kubeconfig.
 export KUBECONFIG="${KIND_INTEGRATION_DIR}/kubeconfig"
 
 info() { printf 'ℹ️  %s\n' "$*"; }
@@ -95,8 +64,7 @@ cluster_exists() {
   kind_cmd get clusters 2>/dev/null | grep -Fxq "$KIND_INTEGRATION_CLUSTER"
 }
 
-# The feastoperator overlay the module selects for ODH_PLATFORM_TYPE. Mirrors
-# OverlayFor in internal/controller/feastoperator/feastoperator.go.
+# Mirrors OverlayFor in internal/controller/feastoperator/feastoperator.go.
 feast_overlay() {
   case "$ODH_PLATFORM_TYPE" in
     rhoai | managed-rhoai) echo rhoai ;;
@@ -127,8 +95,7 @@ check_prerequisites() {
 
 wait_crd_established() {
   local crd="$1" status=""
-  # `kubectl wait --for=condition` fails on a CRD whose status the API server
-  # has not written yet, so poll the condition instead.
+  # kubectl wait fails before the CRD has a status, so poll.
   for _ in $(seq 1 60); do
     status="$(kubectl get crd "$crd" \
       -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null || true)"
@@ -180,9 +147,7 @@ cmd_up() {
   wait_crd_established servicemonitors.monitoring.coreos.com
   pass "ServiceMonitor CRD is established"
 
-  # Pull images before the suite starts. Its readiness checks wait 90 seconds
-  # (3 minutes for the FeatureStore), and a cold pull on a shared runner should
-  # not use them up.
+  # Pre-pull so a cold pull does not use up the suite's readiness timeouts.
   local images=() image node nodes
   image="$(operand_image)"
   if [ -z "$image" ]; then
@@ -190,9 +155,7 @@ cmd_up() {
     exit 1
   fi
   images+=("$image")
-  # TestNamespaceLabelAfterReconciliation creates a FeatureStore, which runs
-  # the feature-server image. It skips that step for upstream feast-dev
-  # operator builds, which never set the namespace label.
+  # The namespace label test's FeatureStore; skipped for upstream feast-dev builds.
   if [[ "$image" != quay.io/feastdev/* ]]; then
     image="$(overlay_param RELATED_IMAGE_FEATURE_SERVER)"
     if [ -z "$image" ]; then
@@ -302,8 +265,7 @@ run_finish() {
 
 cmd_run() {
   check_prerequisites
-  # Refuse before the trap is set, so a name clash never deletes a cluster
-  # this run did not create.
+  # Check before the trap, so it never deletes a cluster this run did not create.
   if cluster_exists; then
     err "Kind cluster ${KIND_INTEGRATION_CLUSTER} already exists; run '$0 down' or set KIND_INTEGRATION_CLUSTER"
     exit 1

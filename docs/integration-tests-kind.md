@@ -67,6 +67,10 @@ Notes:
   never reads or changes `~/.kube/config`. To look at the cluster yourself, run
   `export KUBECONFIG=bin/kind-integration/kubeconfig`.
 - Use `CONTAINER_TOOL=podman` for podman.
+- Other settings: `INTEGRATION_TEST_NAMESPACE` (default `integration-test`),
+  `KIND_BIN`, `KIND_INTEGRATION_CLUSTER` (default `feast-module-integration`),
+  `KIND_INTEGRATION_DIR` (default `bin/kind-integration`) and
+  `KIND_INTEGRATION_ARTIFACTS` (default `$KIND_INTEGRATION_DIR/artifacts`).
 - `KIND_INTEGRATION_KEEP=1 make test-integration-kind` keeps the cluster after
   the run, so you can inspect it. Delete it later with `down`.
 - `up` refuses to reuse a cluster that already exists. Every run starts clean.

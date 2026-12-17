@@ -145,9 +145,7 @@ func (ct *capabilityTests) testDataConnectHubRemoval(t *testing.T) {
 			g.Expect(ct.module.Spec.Capabilities.FeatureStore.ManagementState).To(Equal(componentsv1alpha1.CapabilityRemoved))
 			g.Expect(ct.module.Spec.Capabilities.DataRegistry.ManagementState).To(Equal(componentsv1alpha1.CapabilityRemoved))
 			g.Expect(ct.module.Spec.DataConnectHubEnabled()).To(BeTrue())
-			// status.observedGeneration advances only when the module is Ready,
-			// and the example.invalid DCH images keep DataConnectHubReady False
-			// by design. ProvisioningSucceeded records every completed reconcile.
+			// observedGeneration needs Ready; ProvisioningSucceeded tracks every reconcile.
 			provisioned := false
 			for _, condition := range ct.module.Status.Conditions {
 				if condition.Type == "ProvisioningSucceeded" {

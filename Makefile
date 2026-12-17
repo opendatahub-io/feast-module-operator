@@ -74,9 +74,7 @@ test: manifests generate fmt vet ## Run unit tests.
 test-integration-run: ## Run integration tests only (cluster must be prepared).
 	INTEGRATION_TEST_NAMESPACE="$(INTEGRATION_TEST_NAMESPACE)" go test -count=1 -ldflags "$(LDFLAGS)" ./test/integration/ -tags=integration -v -timeout $(INTEGRATION_TEST_TIMEOUT) -failfast
 
-# setup-e2e.sh is a no-op on OpenShift. Elsewhere (Kind) it creates the
-# service-ca stand-ins the rhoai overlay mounts. cleanup-integration deletes
-# every Secret and ConfigMap in the namespace, so it must run after that.
+# setup-e2e.sh must run after cleanup-integration, which deletes its stand-ins.
 .PHONY: test-integration-setup
 test-integration-setup: manifests generate ## Prepare the cluster for integration tests.
 	$(MAKE) cleanup-integration
