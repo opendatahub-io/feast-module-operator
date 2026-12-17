@@ -37,13 +37,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/yaml"
 
 	"github.com/lburgazzoli/gomega-matchers/pkg/matchers/jq"
 	k8sm "github.com/lburgazzoli/gomega-matchers/pkg/matchers/k8s"
@@ -60,26 +64,24 @@ const (
 	timeout  = 90 * time.Second
 	interval = 2 * time.Second
 
-	labelPartOf            = "platform.opendatahub.io/part-of"
-	annotationInstanceName = "platform.opendatahub.io/instance.name"
-	annotationInstanceUID  = "platform.opendatahub.io/instance.uid"
-	annotationType         = "platform.opendatahub.io/type"
-	annotationVersion      = "platform.opendatahub.io/version"
+	labelPartOf = "platform.opendatahub.io/part-of"
 
 	// testPlatformVersion is the platform version the test publishes in the
 	// platform config ConfigMap, emulating the ODH platform operator.
 	testPlatformVersion = "2.22.0"
 	moduleCRDName       = "feastoperators.components.platform.opendatahub.io"
+
+	managerServiceAccount     = "integration-test-manager"
+	managerClusterRole        = "integration-test-manager-role"
+	managerClusterRoleBinding = "integration-test-manager-rolebinding"
 )
 
 var (
-	ctx                    context.Context
-	cancel                 context.CancelFunc
-	k8sClient              client.Client
-	k                      *k8sm.Matcher
-	operatorReleaseVersion string
-	operatorPlatformType   string
-	testScheme             = runtime.NewScheme()
+	ctx        context.Context
+	cancel     context.CancelFunc
+	k8sClient  client.Client
+	k          *k8sm.Matcher
+	testScheme = runtime.NewScheme()
 )
 
 func init() {
@@ -161,22 +163,19 @@ func runTestMain(m *testing.M) int {
 		return 1
 	}
 
-	// Expected platform type: the value a deployment would inject. Kept
-	// separate from moduleCfg so the assertions validate that Load() picked
-	// up the injected value rather than comparing the config against itself.
-	operatorPlatformType = os.Getenv("ODH_MODULE_OPERATOR_PLATFORM_TYPE")
-	if operatorPlatformType == "" {
-		operatorPlatformType = moduleconfig.DefaultPlatformType
-	}
-
 	moduleCfg, err := moduleconfig.Load()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load module config: %v\n", err)
 		return 1
 	}
-	operatorReleaseVersion = moduleCfg.Release().Version.String()
 
-	ctrlMgr, err := ctrl.NewManager(cfg, ctrl.Options{
+	mgrCfg, err := managerConfig(ctx, cfg, directClient, testNamespace)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to set up the manager's RBAC: %v\n", err)
+		return 1
+	}
+
+	ctrlMgr, err := ctrl.NewManager(mgrCfg, ctrl.Options{
 		Scheme:         testScheme,
 		Metrics:        metricsserver.Options{BindAddress: "0"},
 		LeaderElection: false,
@@ -220,7 +219,7 @@ func runTestMain(m *testing.M) int {
 		return 1
 	}
 
-	k8sClient = mgr.GetClient()
+	k8sClient = directClient
 	k = k8sm.New(k8sClient, testScheme)
 
 	_ = directClient.Create(ctx, &rbacv1.ClusterRole{
@@ -245,12 +244,90 @@ func runTestMain(m *testing.M) int {
 		}},
 	})
 
-	return m.Run()
+	code := m.Run()
+	if code == 0 {
+		deleteModule(directClient)
+	}
+	return code
+}
+
+func deleteModule(c client.Client) {
+	if err := c.DeleteAllOf(ctx, &componentsv1alpha1.FeastOperator{}); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: deleting the FeastOperator after the suite: %v\n", err)
+		return
+	}
+	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, 2*time.Minute, true, func(ctx context.Context) (bool, error) {
+		list := &componentsv1alpha1.FeastOperatorList{}
+		if err := c.List(ctx, list); err != nil {
+			return false, err
+		}
+		return len(list.Items) == 0, nil
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: the FeastOperator was not deleted after the suite: %v\n", err)
+	}
+}
+
+func managerConfig(ctx context.Context, cfg *rest.Config, c client.Client, namespace string) (*rest.Config, error) {
+	data, err := os.ReadFile(support.MustProjectFile("config", "rbac", "role.yaml"))
+	if err != nil {
+		return nil, err
+	}
+	source := &rbacv1.ClusterRole{}
+	if err := yaml.Unmarshal(data, source); err != nil {
+		return nil, fmt.Errorf("parsing config/rbac/role.yaml: %w", err)
+	}
+	if len(source.Rules) == 0 {
+		return nil, fmt.Errorf("config/rbac/role.yaml has no rules")
+	}
+
+	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: managerClusterRole}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, c, role, func() error {
+		role.Rules = source.Rules
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("applying ClusterRole %s: %w", managerClusterRole, err)
+	}
+
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: managerServiceAccount, Namespace: namespace}}
+	if err := c.Create(ctx, sa); err != nil && !k8serr.IsAlreadyExists(err) {
+		return nil, fmt.Errorf("creating ServiceAccount %s/%s: %w", namespace, managerServiceAccount, err)
+	}
+
+	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: managerClusterRoleBinding}}
+	if _, err := controllerutil.CreateOrUpdate(ctx, c, binding, func() error {
+		binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: managerClusterRole}
+		binding.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: managerServiceAccount, Namespace: namespace}}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("applying ClusterRoleBinding %s: %w", managerClusterRoleBinding, err)
+	}
+
+	impersonated := rest.CopyConfig(cfg)
+	impersonated.Impersonate = rest.ImpersonationConfig{
+		UserName: fmt.Sprintf("system:serviceaccount:%s:%s", namespace, managerServiceAccount),
+		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:" + namespace, "system:authenticated"},
+	}
+
+	impersonatedClient, err := client.New(impersonated, client.Options{Scheme: testScheme})
+	if err != nil {
+		return nil, err
+	}
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		err := impersonatedClient.List(ctx, &componentsv1alpha1.FeastOperatorList{})
+		if k8serr.IsForbidden(err) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("waiting for %s to be able to list FeastOperators: %w", managerServiceAccount, err)
+	}
+	return impersonated, nil
 }
 
 type feastTest struct {
 	module         *componentsv1alpha1.FeastOperator
-	moduleCRD      *apiextensionsv1.CustomResourceDefinition
 	workloadDeploy *appsv1.Deployment
 }
 
@@ -262,9 +339,6 @@ func TestFeastOperator(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{
 				Name: componentsv1alpha1.FeastOperatorInstanceName,
 			},
-		},
-		moduleCRD: &apiextensionsv1.CustomResourceDefinition{
-			ObjectMeta: metav1.ObjectMeta{Name: moduleCRDName},
 		},
 		workloadDeploy: &appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{

@@ -72,7 +72,7 @@ test: manifests generate fmt vet ## Run unit tests.
 
 .PHONY: test-integration-run
 test-integration-run: ## Run integration tests only (cluster must be prepared).
-	INTEGRATION_TEST_NAMESPACE="$(INTEGRATION_TEST_NAMESPACE)" go test -count=1 -ldflags "$(LDFLAGS)" ./test/integration/ -tags=integration -v -timeout 5m -failfast
+	INTEGRATION_TEST_NAMESPACE="$(INTEGRATION_TEST_NAMESPACE)" go test -count=1 -ldflags "$(LDFLAGS)" ./test/integration/ -tags=integration -v -timeout $(INTEGRATION_TEST_TIMEOUT) -failfast
 
 # setup-e2e.sh is a no-op on OpenShift. Elsewhere (Kind) it creates the
 # service-ca stand-ins the rhoai overlay mounts. cleanup-integration deletes
@@ -84,7 +84,8 @@ test-integration-setup: manifests generate ## Prepare the cluster for integratio
 	./hack/scripts/setup-e2e.sh "$(INTEGRATION_TEST_NAMESPACE)"
 
 .PHONY: test-integration
-test-integration: test-integration-setup test-integration-run ## Run integration tests (prepare cluster, then run tests). ODH_PLATFORM_TYPE=odh|rhoai|managed-rhoai
+test-integration: test-integration-setup test-integration-run ## Run integration tests (prepare cluster, run tests, clean up after a pass). ODH_PLATFORM_TYPE=odh|rhoai|managed-rhoai
+	$(MAKE) test-integration-cleanup
 
 .PHONY: test-integration-kind
 test-integration-kind: ## Run integration tests on a throwaway Kind cluster (needs kind, docker or podman). ODH_PLATFORM_TYPE=odh|rhoai
@@ -215,6 +216,7 @@ RESOLVE_IMAGE_REF ?= 1
 E2E_EXPECTED_IMAGE ?= $(if $(filter 1,$(RESOLVE_IMAGE_REF)),$(shell CONTAINER_TOOL="$(CONTAINER_TOOL)" bash ./hack/scripts/resolve-image-ref.sh "$(IMG)" 2>/dev/null),$(IMG))
 E2E_FAILURE_EVIDENCE ?=
 INTEGRATION_TEST_NAMESPACE ?= integration-test
+INTEGRATION_TEST_TIMEOUT ?= 12m
 HELM_EXTRA_ARGS ?=
 
 # Friendly platform type names, mapped to the common.Platform values the

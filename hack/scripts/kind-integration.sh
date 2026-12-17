@@ -144,6 +144,7 @@ wait_crd_established() {
 cmd_up() {
   check_prerequisites
   require_cmd curl
+  require_cmd openssl
 
   local version
   version="$(kind_cmd version 2>/dev/null | awk '{print $2}')"
@@ -215,6 +216,7 @@ cmd_test() {
   require_cmd kubectl
   require_cmd make
   require_cmd go
+  require_cmd openssl
 
   if ! kubectl cluster-info >/dev/null 2>&1; then
     err "no reachable cluster at ${KUBECONFIG}; run '$0 up' first"
@@ -245,7 +247,7 @@ cmd_diagnostics() {
     kubectl get events -A --sort-by=.lastTimestamp > "$out/events.txt" 2>&1
     kubectl get crd > "$out/crds.txt" 2>&1
     kubectl get namespaces -o yaml > "$out/namespaces.yaml" 2>&1
-    kubectl get feastoperators.components.platform.opendatahub.io -o yaml > "$out/feastoperators.yaml" 2>&1
+    kubectl get feastoperators.components.platform.opendatahub.io -A -o yaml > "$out/feastoperators.yaml" 2>&1
     kubectl get featurestores.feast.dev -A -o yaml > "$out/featurestores.yaml" 2>&1
     kubectl get clusterroles,clusterrolebindings -l platform.opendatahub.io/part-of=feastoperator -o yaml \
       > "$out/cluster-rbac.yaml" 2>&1

@@ -16,8 +16,6 @@ import (
 	"github.com/lburgazzoli/gomega-matchers/pkg/matchers/jq"
 
 	componentsv1alpha1 "github.com/opendatahub-io/feast-module-operator/api/components/v1alpha1"
-	feastoperatorcontroller "github.com/opendatahub-io/feast-module-operator/internal/controller/feastoperator"
-	"github.com/opendatahub-io/feast-module-operator/test/support"
 )
 
 type foundationTests struct {
@@ -25,21 +23,8 @@ type foundationTests struct {
 }
 
 func (ft *foundationTests) Execute(t *testing.T) {
-	t.Run("should have module CRD installed", ft.testModuleCRDInstalled)
 	t.Run("should migrate the legacy operand selector and become ready", ft.testBecomesReady)
-	t.Run("should deploy the manifests matching the platform type", ft.testPlatformManifests)
-	t.Run("should report release version and platform", ft.testReleaseStatus)
-	t.Run("should set platform labels and annotations", ft.testPlatformLabels)
-	t.Run("should set owner references", ft.testOwnerReferences)
 	t.Run("should preserve the operand on an equivalent capability update", ft.testPreservesOperand)
-}
-
-func (ft *foundationTests) testModuleCRDInstalled(t *testing.T) {
-	g := NewWithT(t)
-
-	g.Eventually(k.Get(ft.moduleCRD)).WithContext(ctx).WithTimeout(timeout).WithPolling(interval).Should(
-		jq.Match(`.metadata.name == "%s"`, moduleCRDName),
-	)
 }
 
 func (ft *foundationTests) testBecomesReady(t *testing.T) {
@@ -115,57 +100,4 @@ func (ft *foundationTests) testPreservesOperand(t *testing.T) {
 		g.Expect(owner).NotTo(BeNil())
 		g.Expect(owner.UID).To(Equal(ft.module.UID))
 	}).WithContext(ctx).WithTimeout(timeout).WithPolling(interval).Should(Succeed())
-}
-
-func (ft *foundationTests) testPlatformManifests(t *testing.T) {
-	g := NewWithT(t)
-
-	// RELATED_IMAGE_CRON_JOB is not part of the operator's image param map,
-	// so the value on the deployed workload is exactly the one bundled in
-	// the selected overlay's params.env.
-	expected := support.OverlayParam(t, feastoperatorcontroller.OverlayFor(operatorPlatformType), "RELATED_IMAGE_CRON_JOB")
-
-	g.Eventually(k.Get(ft.workloadDeploy)).WithContext(ctx).WithTimeout(timeout).WithPolling(interval).Should(
-		jq.Match(`.spec.template.spec.containers[] | select(.name == "manager") | .env[] | select(.name == "RELATED_IMAGE_CRON_JOB") | .value == "%s"`, expected),
-	)
-}
-
-func (ft *foundationTests) testReleaseStatus(t *testing.T) {
-	g := NewWithT(t)
-
-	g.Eventually(k.Get(ft.module)).WithContext(ctx).WithTimeout(timeout).WithPolling(interval).Should(And(
-		jq.Match(`.status.releases | length > 0`),
-		jq.Match(`.status.releases[] | select(.name == "Feast") | .version != ""`),
-		jq.Match(`.status.releases[] | select(.name == "platform") | .version == "%s"`,
-			testPlatformVersion),
-	))
-}
-
-func (ft *foundationTests) testPlatformLabels(t *testing.T) {
-	g := NewWithT(t)
-
-	g.Eventually(k.Get(ft.workloadDeploy)).WithContext(ctx).WithTimeout(timeout).WithPolling(interval).Should(And(
-		jq.Match(`.metadata.labels."%s" == "feastoperator"`, labelPartOf),
-		jq.Match(`.metadata.annotations."%s" == "%s"`,
-			annotationInstanceName,
-			ft.module.GetName()),
-		jq.Match(`.metadata.annotations."%s" == "%s"`,
-			annotationInstanceUID,
-			string(ft.module.GetUID())),
-		jq.Match(`.metadata.annotations."%s" == "%s"`,
-			annotationType,
-			operatorPlatformType),
-		jq.Match(`.metadata.annotations."%s" == "%s"`,
-			annotationVersion,
-			operatorReleaseVersion),
-	))
-}
-
-func (ft *foundationTests) testOwnerReferences(t *testing.T) {
-	g := NewWithT(t)
-
-	g.Eventually(k.Get(ft.workloadDeploy)).WithContext(ctx).WithTimeout(timeout).WithPolling(interval).Should(
-		jq.Match(`.metadata.ownerReferences[] | select(.kind == "FeastOperator") | .name == "%s"`,
-			componentsv1alpha1.FeastOperatorInstanceName),
-	)
 }

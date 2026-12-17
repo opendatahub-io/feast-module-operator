@@ -9,6 +9,21 @@ no credentials.
 the controller manager inside the test process. It also needs a kubelet: it
 waits for the operand Deployment to have ready pods.
 
+The suite covers what the e2e suite (`make test-e2e`) does not: changes after
+install (selector migration, capability toggles, deletes, finalizers), the Data
+Connect Hub lifecycle, and a real FeatureStore. The e2e suite already checks a
+fresh Helm install, so the integration suite does not repeat those checks.
+
+The manager in the test runs with the module operator's own RBAC, not the
+kubeconfig's cluster-admin rights. The suite copies `config/rbac/role.yaml`
+(generated from the `+kubebuilder:rbac` markers) to the ClusterRole
+`integration-test-manager-role`, binds it to the ServiceAccount
+`integration-test-manager`, and the manager impersonates that ServiceAccount.
+If the operator needs a permission the markers do not grant, the reconcile
+fails with `Forbidden` and the test fails. This covers the Data Connect Hub
+path, which the e2e suite never installs. The test's own client stays cluster
+admin, because it creates objects the operator may not create.
+
 `hack/scripts/kind-integration.sh` does all the work. The workflow and the
 local commands below call the same script.
 
@@ -86,14 +101,16 @@ node image (Kubernetes 1.35). This job does not share that pin.
    `RELATED_IMAGE_FEATURE_SERVER` for the namespace label test's FeatureStore.
 3. `test`: runs `make test-integration`. That target cleans up old resources,
    installs the module CRD (`make install`), creates the service-ca stand-ins
-   (see below), and runs `go test -tags=integration ./test/integration/`.
+   (see below), runs `go test -tags=integration ./test/integration/`, and
+   cleans up again after a pass (see [Cleanup](#cleanup)).
 4. On failure or cancellation: `diagnostics` collects logs and status, and the
    workflow uploads them as an artifact.
 5. Always: `down` deletes the cluster.
 
 Triggers: pull request opened, updated or reopened, plus manual runs. A new
-push cancels the older run for the same PR. Each job has a 20-minute limit. The
-matrix runs the `odh` and `rhoai` overlays in parallel. The job runs only in
+push cancels the older run for the same PR. Each job has a 20-minute limit.
+Inside it, `go test` has its own 12-minute limit (`INTEGRATION_TEST_TIMEOUT` in
+the Makefile); the job limit does not shorten it. The matrix runs the `odh` and `rhoai` overlays in parallel. The job runs only in
 `opendatahub-io/feast-module-operator`. Downstream overlays can pin images a
 Kind node cannot pull without credentials.
 
@@ -111,11 +128,46 @@ The artifact `integration-kind-<platform>-diagnostics` holds:
   previous pod logs. This covers the test namespace, `rhoai-data-registry` and
   any `dch-lifecycle-*` namespace. Secrets are listed by name only.
 
+## Cleanup
+
+`hack/scripts/cleanup-integration.sh` (`make test-integration-cleanup`) brings
+the cluster back to a clean state. `make test-integration` runs it before the
+suite, and again after the suite passes. After a failure the resources stay,
+so you (or the `diagnostics` step) can look at them; the next run removes them
+first.
+
+After a pass, the suite deletes the FeastOperator itself and waits up to 2
+minutes while its manager still runs. The module's finalizer then removes the
+operand and its cluster RBAC, the same way an uninstall does.
+
+Only a running controller releases a finalizer. The manager runs inside the
+`go test` process, so after a crash, a `go test` timeout or Ctrl-C nothing
+releases the module's finalizers. A `go test` timeout also skips every test's
+cleanup. So the script:
+
+- deletes with `--wait=false` and waits at most 60 seconds per kind, so it never
+  hangs on a stuck finalizer;
+- removes the finalizers of whatever is still terminating after that wait: the
+  FeastOperator, the capabilities ConfigMap, the FeatureStore, and the objects
+  in `dch-lifecycle-*` namespaces;
+- deletes the FeatureStore first, while the feast-operator workload can still
+  release its finalizer; a leftover one would make the next create fail;
+- deletes the `dch-lifecycle-*` namespaces;
+- removes the `opendatahub.io/feast` label from the test namespace and the
+  `dataregistry.opendatahub.io/enabled` label from `rhoai-data-registry`, so a
+  label left by an earlier run cannot make a check pass;
+- deletes the test RBAC and the module CRD, and fails if the CRD is still
+  terminating, because a terminating CRD rejects new CRs.
+
+On Kind, `down` deletes the whole cluster anyway. The cleanup matters when you
+reuse a cluster: `KIND_INTEGRATION_KEEP=1`, `up` then `test` more than once, or
+`make test-integration` on your own cluster.
+
 ## What runs on Kind
 
 | Test | On Kind |
 | --- | --- |
-| `TestFeastOperator/foundation`: CRD installed, legacy selector migration and Ready, overlay matches platform, release status, platform labels, owner references, operand kept on equal update | Full. Real reconciliation, and the operand Deployment must have ready pods. |
+| `TestFeastOperator/foundation`: legacy selector migration and Ready, operand kept on equal update | Full. Real reconciliation, and the operand Deployment must have ready pods. |
 | `TestFeastOperator/capabilities`: capabilities ConfigMap, recreate after delete, data registry namespace | Full. |
 | `TestFeastOperator/capabilities/...DCH...`: Data Connect Hub lifecycle | Full. The test sets the DCH images to `example.invalid` on purpose, so DCH pods never run. This is the same on OpenShift. |
 | `TestNamespaceLabelAfterReconciliation`: workload ClusterRole can update namespaces | Full. |
