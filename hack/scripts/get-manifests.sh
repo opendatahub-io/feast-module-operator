@@ -53,7 +53,13 @@ case "${platform_type}" in
         ;;
 esac
 
-if [[ "${USE_LOCAL:-}" == "true" ]] && [[ -d "${PROJECT_ROOT}/../feast" ]]; then
+if [[ ! "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Feast COMMIT_SHA must be a full Git commit SHA: $COMMIT_SHA" >&2
+    exit 1
+fi
+
+source_branch="${FEAST_SOURCE_BRANCH:-}"
+if [[ -z "$source_branch" && "${USE_LOCAL:-}" == "true" ]] && [[ -d "${PROJECT_ROOT}/../feast" ]]; then
     echo "Copying manifests from adjacent feast checkout"
     local_commit="$(git -C "${PROJECT_ROOT}/../feast" rev-parse HEAD 2>/dev/null || echo "local-unknown")"
     if [[ -n "$(git -C "${PROJECT_ROOT}/../feast" status --porcelain --untracked-files=all 2>/dev/null)" ]]; then
@@ -68,7 +74,7 @@ if [[ "${USE_LOCAL:-}" == "true" ]] && [[ -d "${PROJECT_ROOT}/../feast" ]]; then
     exit 0
 fi
 
-if [[ "${FORCE_GET_MANIFESTS:-}" != "true" && -f "${MARKER_FILE}" ]]; then
+if [[ -z "$source_branch" && "${FORCE_GET_MANIFESTS:-}" != "true" && -f "${MARKER_FILE}" ]]; then
     if [[ "$(tr -d '[:space:]' < "${MARKER_FILE}")" == "${COMMIT_SHA}" ]]; then
         if [[ -f "${DIGEST_FILE}" && -f "${DST_MANIFESTS_DIR}/manager/manager.yaml" \
             && "$(tr -d '[:space:]' < "${DIGEST_FILE}")" == "$(manifest_digest "${DST_MANIFESTS_DIR}")" ]]; then
@@ -80,7 +86,7 @@ if [[ "${FORCE_GET_MANIFESTS:-}" != "true" && -f "${MARKER_FILE}" ]]; then
         echo "WARNING: bundled manifests were fetched at $(cat "${MARKER_FILE}"), expected ${COMMIT_SHA}" >&2
         echo "Re-fetching to match expected commit (set FORCE_GET_MANIFESTS=true to always refresh)"
     fi
-elif [[ "${FORCE_GET_MANIFESTS:-}" != "true" && -f "${DST_MANIFESTS_DIR}/manager/manager.yaml" ]]; then
+elif [[ -z "$source_branch" && "${FORCE_GET_MANIFESTS:-}" != "true" && -f "${DST_MANIFESTS_DIR}/manager/manager.yaml" ]]; then
     echo "WARNING: manifests present but no provenance marker; re-fetching to ensure correct version" >&2
 fi
 
@@ -90,7 +96,7 @@ trap 'rm -rf -- "${TMP_DIR}"' EXIT
 git_fetch_with_retry() {
     local attempt=1 max_attempts=3
     while [[ "${attempt}" -le "${max_attempts}" ]]; do
-        if git -C "${TMP_DIR}" fetch --depth 1 origin "${COMMIT_SHA}"; then
+        if git -C "$TMP_DIR" fetch "$@"; then
             return 0
         fi
         echo "git fetch failed (attempt ${attempt}/${max_attempts})" >&2
@@ -102,18 +108,40 @@ git_fetch_with_retry() {
     return 1
 }
 
-echo "Fetching ${REPO_URL}@${COMMIT_SHA} ..."
-echo "(shallow git clone — usually 30-90s; retries on network blips)"
+fetch_args=(--no-tags --depth 1 origin "$COMMIT_SHA")
+if [[ -n "$source_branch" ]]; then
+    if ! git check-ref-format "refs/heads/$source_branch"; then
+        echo "Invalid Feast source branch: $source_branch" >&2
+        exit 1
+    fi
+    fetch_args=(--no-tags --filter=blob:none origin "refs/heads/$source_branch")
+    echo "Checking whether $COMMIT_SHA is on $REPO_URL@$source_branch"
+else
+    echo "Fetching $REPO_URL@$COMMIT_SHA ..."
+fi
 
-git -C "${TMP_DIR}" init -q
-git -C "${TMP_DIR}" remote add origin "${REPO_URL}"
-if ! git_fetch_with_retry; then
-    echo "ERROR: could not fetch manifests from GitHub after 3 attempts." >&2
+git -C "$TMP_DIR" init -q
+git -C "$TMP_DIR" remote add origin "$REPO_URL"
+if ! git_fetch_with_retry "${fetch_args[@]}"; then
+    echo "ERROR: could not fetch Feast provenance from $REPO_URL@${source_branch:-$COMMIT_SHA} after 3 attempts." >&2
     echo "  - Bundled manifests already in repo? Run: SKIP_GET_MANIFESTS=1 make deploy-openshift" >&2
     echo "  - Or use local feast checkout: USE_LOCAL=true ./hack/scripts/get-manifests.sh" >&2
     exit 1
 fi
-git -C "${TMP_DIR}" reset -q --hard "${COMMIT_SHA}"
+
+if [[ -n "$source_branch" ]]; then
+    if ! git -C "$TMP_DIR" merge-base --is-ancestor "$COMMIT_SHA" FETCH_HEAD 2>/dev/null; then
+        echo "Feast manifest pin $COMMIT_SHA is not on $REPO_URL@$source_branch." >&2
+        echo "Set COMMIT_SHA to a commit on that branch and rerun get-manifests and verify-rbac." >&2
+        exit 1
+    fi
+    git -C "$TMP_DIR" sparse-checkout set "$SOURCE_PATH"
+fi
+git -C "$TMP_DIR" reset -q --hard "$COMMIT_SHA"
+if [[ ! -d "$TMP_DIR/$SOURCE_PATH" ]]; then
+    echo "Feast commit $COMMIT_SHA does not contain $SOURCE_PATH." >&2
+    exit 1
+fi
 
 rm -rf "${DST_MANIFESTS_DIR}"
 mkdir -p "${DST_MANIFESTS_DIR}"
