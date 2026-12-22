@@ -165,6 +165,14 @@ make test
 make test-integration
 ```
 
+Or on a throwaway Kind cluster (needs `kind` and `docker` or `podman`). The PR
+check `Integration Tests (Kind)` runs the same thing; see
+[docs/integration-tests-kind.md](docs/integration-tests-kind.md).
+
+```bash
+make test-integration-kind ODH_PLATFORM_TYPE=odh
+```
+
 ### Operator Chaos Validation
 
 This repository uses [operator-chaos](https://github.com/opendatahub-io/operator-chaos)
