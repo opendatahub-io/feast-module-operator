@@ -84,6 +84,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - uses: actions/setup-go@v5
         with:
@@ -95,8 +97,26 @@ jobs:
           # manifest source per hosting: odh for midstream (opendatahub-io),
           # rhoai for downstream (red-hat-data-services).
           ODH_PLATFORM_TYPE: ${{ github.repository_owner == 'red-hat-data-services' && 'rhoai' || 'odh' }}
+          PR_BASE_BRANCH: ${{ github.base_ref }}
         run: |
+          if [[ -n "$PR_BASE_BRANCH" ]]; then
+            changed=$(git diff --name-only HEAD^1 HEAD -- \
+              hack/scripts/get-manifests.sh config/manifests/feastoperator)
+            if [[ -n "$changed" ]]; then
+              export USE_LOCAL= FORCE_GET_MANIFESTS=true
+              if [[ "$ODH_PLATFORM_TYPE" == rhoai &&
+                    "$PR_BASE_BRANCH" =~ ^rhoai-[0-9]+\.[0-9]+(-ea\.[0-9]+|EA[0-9]+)?$ ]]; then
+                export FEAST_SOURCE_BRANCH="$PR_BASE_BRANCH"
+              fi
+            fi
+          fi
           make get-manifests
+          if [[ -n "$(git status --porcelain -- config/manifests/feastoperator)" ]]; then
+            echo "::error::Vendored Feast manifests differ from the pinned source."
+            echo "Run 'ODH_PLATFORM_TYPE=$ODH_PLATFORM_TYPE FORCE_GET_MANIFESTS=true make get-manifests verify-rbac' and commit the result."
+            git status --short --untracked-files=all -- config/manifests/feastoperator
+            exit 1
+          fi
           # Fetch independently of cached markers/content hashes and local overrides.
           # The diff fails if a committed CRD/bundle does not match its source pin.
           DCH_SOURCE_DIR= FORCE_GET_MANIFESTS=true make get-dch-manifests
